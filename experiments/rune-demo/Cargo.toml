@@ -1,0 +1,19 @@
+[package]
+name = "mdview-rune-demo"
+version = "0.0.1"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Minimal mdview spike rendered with the Rune native GPU UI framework"
+
+# 独立 workspace：避免 Rune 的依赖与 mdview 主 workspace 的依赖图混在一起
+[workspace]
+exclude = ["vendor"]
+
+# 依赖指向 fetch-rune.ps1 下载到 vendor/ 的 Rune 源码（固定 rev 69838344718e28d85cd114b9b295ff3e97c401f1）。
+# vendor/ 不入库；换机器或清掉 vendor/ 后先跑一次 ./fetch-rune.ps1。
+[dependencies]
+rune = { path = "vendor/rune/crates/rune" }
+rune-kit = { path = "vendor/rune/crates/rune-kit", default-features = false, features = ["markdown", "syntax"] }
+
+[profile.dev]
+debug = 0
