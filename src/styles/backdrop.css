@@ -8,10 +8,17 @@ html[data-backdrop="acrylic"] #vue-app {
   background: transparent;
 }
 
-/* 自绘标题栏要让出像素给底材。本文件在 skin.css 之后加载，
-   与皮肤规则同特异性但后来者胜；两套皮肤共用同一套材质。 */
+/* 自绘标题栏 / 标签栏是叠在滚动正文上方的固定层：不能只写 transparent——
+   系统材质只是窗口最底层，滚过去的正文会直接从透明层下面透出来。用主题底色
+   做接近不透明的毛玻璃：既盖住正文，又还透出一点底材。先写不透明兜底，
+   支持 color-mix 的 WebView 再叠一层半透明。 */
 html[data-backdrop="mica"].custom-titlebar #titlebar,
-html[data-backdrop="acrylic"].custom-titlebar #titlebar {
-  background: transparent;
-  border-bottom-color: transparent;
+html[data-backdrop="acrylic"].custom-titlebar #titlebar,
+html[data-backdrop="mica"] #tabbar,
+html[data-backdrop="acrylic"] #tabbar {
+  background: var(--bg);
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  border-bottom-color: var(--hairline);
+  backdrop-filter: blur(24px) saturate(160%);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
 }

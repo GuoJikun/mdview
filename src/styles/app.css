@@ -187,6 +187,10 @@ html.custom-titlebar #titlebar {
   display: flex; align-items: center; height: var(--chrome-h);
   background: var(--chrome); color: var(--text);
   border-bottom: 1px solid var(--hairline);
+  /* 标题栏是叠在滚动正文上方的固定层：开启毛玻璃，半透明背景下
+     滚过去的文字也会被糊掉，不会透过标题栏显出来。 */
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
   -webkit-user-select: none; user-select: none;
   font-family: var(--font-ui);
 }
@@ -331,6 +335,8 @@ html.has-tabs { --tabs-h: var(--tabbar-h); }
   align-items: stretch; padding: 0 6px;
   background: var(--chrome); color: var(--text);
   border-bottom: 1px solid var(--hairline);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
   font-family: var(--font-ui); font-size: 12.5px;
   -webkit-user-select: none; user-select: none;
 }
