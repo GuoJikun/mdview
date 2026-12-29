@@ -45,7 +45,10 @@ use tauri_plugin_window_state::StateFlags;
 ///
 /// 每个窗口一份：多窗口下 A 窗口的「丢弃并关闭」不能顺手放行 B 窗口。
 #[derive(Clone, Default)]
-struct CloseGuards(Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>);
+struct CloseGuards(
+    Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    Arc<Mutex<std::collections::HashSet<String>>>,
+);
 
 impl CloseGuards {
     /// 取某个窗口的放行标志，没有就补一个。回调里只做一次 swap，不能到处建。
@@ -56,11 +59,34 @@ impl CloseGuards {
             .clone()
     }
 
+    /// 前端的关窗监听已经接好。此后即使是干净文档也要先经过前端：
+    /// 源码视图可能还有 120ms 去抖窗口内的编辑，后端此时尚不知道它脏。
+    fn mark_frontend_ready(&self, label: &str) {
+        if let Ok(mut ready) = self.1.lock() {
+            ready.insert(label.to_string());
+        }
+    }
+
+    fn frontend_ready(&self, label: &str) -> bool {
+        self.1.lock().is_ok_and(|ready| ready.contains(label))
+    }
+
     fn remove(&self, label: &str) {
         if let Ok(mut map) = self.0.lock() {
             map.remove(label);
         }
+        if let Ok(mut ready) = self.1.lock() {
+            ready.remove(label);
+        }
     }
+}
+
+/// 是否需要拦住这次关闭，让前端先同步源码再确认。
+///
+/// 前端尚未就绪时保留旧行为，避免页面加载失败后干净窗口永远关不掉；
+/// 一旦监听接好，所有关闭都先走前端，不能只靠后端当前的 `dirty`。
+fn should_hold_close(guards: &CloseGuards, label: &str, dirty: bool) -> bool {
+    dirty || guards.frontend_ready(label)
 }
 
 /// 窗口标签 → 编辑会话。
@@ -330,6 +356,15 @@ async fn confirm_discard(
         "打开另一个文件"
     };
     Ok(ask_discard(&app, &window, &sessions, what))
+}
+
+/// 前端的关窗监听已经注册，可以承接「先同步、再确认、最后关闭」的流程。
+///
+/// 单独一条命令而不是复用 `ready`：`ready` 发出时其它事件监听尚未注册，
+/// 那时就放开拦截仍有一个竞态窗口。
+#[tauri::command]
+fn close_guard_ready(window: tauri::Window, guards: tauri::State<'_, CloseGuards>) {
+    guards.mark_frontend_ready(window.label());
 }
 
 /// 用户已在确认框里点了「继续」：置放行标志再关窗，`CloseRequested` 不再拦。
@@ -1268,12 +1303,15 @@ fn main() {
                 {
                     return;
                 }
-                // 会话缺失说明窗口正在销毁，直接放行，别拦成关不掉的窗口
+                // 会话缺失说明窗口正在销毁，直接放行，别拦成关不掉的窗口。
+                // 前端就绪后即使后端暂未标脏也要先走一遍前端：源码视图的去抖
+                // 编辑可能还在 textarea 里，只有同步之后才能可靠判断是否要问。
                 let dirty = app
                     .state::<Sessions>()
                     .get(window.label())
                     .is_some_and(|session| session.is_dirty());
-                if !dirty {
+                let guards = app.state::<CloseGuards>();
+                if !should_hold_close(&guards, window.label(), dirty) {
                     return;
                 }
                 api.prevent_close();
@@ -1340,6 +1378,7 @@ fn main() {
             new_file,
             new_window,
             confirm_discard,
+            close_guard_ready,
             force_close,
             pick_save_path,
             use_custom_titlebar,
@@ -1453,6 +1492,35 @@ mod tests {
         assert!(
             !guards.of("main").load(Ordering::SeqCst),
             "清除后重建的守卫必须是干净的一次性标志"
+        );
+    }
+
+    #[test]
+    fn clean_window_waits_for_source_sync_once_frontend_is_ready() {
+        let guards = CloseGuards::default();
+        assert!(
+            !should_hold_close(&guards, "main", false),
+            "前端还没接好时，干净窗口必须仍能直接关闭"
+        );
+        assert!(
+            should_hold_close(&guards, "main", true),
+            "无论前端是否就绪，已知的脏文档都要拦截"
+        );
+
+        guards.mark_frontend_ready("main");
+        assert!(
+            should_hold_close(&guards, "main", false),
+            "前端接好后，要先同步 textarea 里尚未标脏的源码"
+        );
+        assert!(
+            !should_hold_close(&guards, "doc-1", false),
+            "一个窗口的就绪状态不能影响另一个窗口"
+        );
+
+        guards.remove("main");
+        assert!(
+            !should_hold_close(&guards, "main", false),
+            "窗口销毁后不能留下旧的就绪状态"
         );
     }
 

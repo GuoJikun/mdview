@@ -102,11 +102,13 @@ it('editor.ts 能在浏览器模式里启动并投影出 DOM', async () => {
   expect(parseFloat(caret.style.top)).toBeGreaterThanOrEqual(0);
 
   // 内核启动只调 snapshot、ready（前端就绪信号）、recent_files（最近打开菜单）、
-  // dispatch（把偏好的缩进宽度推给内核）与 backup_recovery（问一句有没有崩溃副本），
-  // 不该有别的 IPC 意外发生。
+  // dispatch（把偏好的缩进宽度推给内核）、backup_recovery（问崩溃副本）与
+  // close_guard_ready（关窗监听已接好），不该有别的 IPC 意外发生。
   expect(
     h.calls.filter(
-      (c) => !['snapshot', 'ready', 'recent_files', 'dispatch', 'backup_recovery'].includes(c),
+      (c) => ![
+        'snapshot', 'ready', 'recent_files', 'dispatch', 'backup_recovery', 'close_guard_ready',
+      ].includes(c),
     ),
   ).toEqual([]);
   expect(h.calls).toContain('ready');

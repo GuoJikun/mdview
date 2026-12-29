@@ -1256,6 +1256,9 @@ function refreshRecent(): Promise<void> {
 
 /** 按路径打开。最近列表、拖放、二次启动三条入口共用同一条队列。 */
 function openPath(path: string) {
+  // 先把 textarea 里尚在去抖窗口内的编辑入队，宿主才能看到正确的 dirty；
+  // 否则旧源码既可能无提示丢失，也可能在新文档打开后才写进新会话。
+  flushSource();
   queue = queue.then(async () => {
     const snap = await invoke<Snapshot | null>('open_file', { path });
     if (!snap) return;
@@ -1282,6 +1285,9 @@ let saveDialogOpen = false;
 
 function requestSavePath() {
   if (saveDialogOpen) return;   // 连按 Ctrl+S 不该叠出多个对话框
+  // 另存为也必须先同步：不能依赖原生对话框是否恰好让 textarea 触发 blur。
+  // 随后的 saveTo 会排在 replaceSource 之后，写到磁盘的一定是最新源码。
+  flushSource();
   saveDialogOpen = true;
   const suggested = meta.path ? baseName(meta.path) : zh.editor.untitledFileName;
   invoke<string | null>('pick_save_path', { suggested })
@@ -1397,7 +1403,8 @@ function runAction(action: string) {
       invoke('new_window').catch((err) => toast(zh.toast.windowOpenFailed(err)));
       return;
     case 'new-file':
-      // 内核在有未保存改动时会先问一句；取消返回 null，这里什么都不做。
+      // 先同步源码，内核才能在有未保存改动时先问一句；取消返回 null 则什么都不做。
+      flushSource();
       queue = queue.then(async () => {
         const snap = await invoke<Snapshot | null>('new_file');
         if (!snap) return;
@@ -1406,8 +1413,9 @@ function runAction(action: string) {
       }).catch((err) => toast(zh.toast.createFailed(err)));
       break;
     case 'open-file':
-      // 先等在途 dispatch 回包，否则旧 revision 的 reply 会盖掉刚打开的文档。
+      // 先 flush 再等在途 dispatch 回包，否则旧 revision 的 reply 会盖掉刚打开的文档。
       // 对话框与「未保存改动」确认都由 Rust 侧弹；用户取消返回 null，什么都不动。
+      flushSource();
       queue = queue.then(async () => {
         const snap = await invoke<Snapshot | null>('open_file');
         if (!snap) return;
@@ -1421,8 +1429,9 @@ function runAction(action: string) {
       void mdviewFiles.openWorkspace();
       return;
     case 'reload-file':
-      // 同一条队列：在途 dispatch 的回包不能盖掉刚读回来的内容。
+      // 同一条队列：先同步源码，再让在途 dispatch 回包落地，最后重新读盘。
       // 用户取消确认时返回 null（静默）；未命名文档由 Rust 直接报错。
+      flushSource();
       queue = queue.then(async () => {
         const snap = await invoke<Snapshot | null>('reload_file');
         if (!snap) return;
@@ -1706,6 +1715,24 @@ function actionOf(payload: unknown): string | null {
   return null;
 }
 
+let closeInFlight = false;
+
+/** 关窗统一先同步源码，再让宿主按最新 dirty 决定是否确认。 */
+function confirmClose(): void {
+  // 连点关闭只保留一个原生确认框，也避免一次性放行标志被重复消费。
+  if (closeInFlight) return;
+  closeInFlight = true;
+  flushSource();
+  queue = queue.then(async () => {
+    const ok = await invoke<boolean>('confirm_discard', { action: 'close' });
+    if (ok) await invoke('force_close');
+  }).catch((err) => {
+    toast(zh.toast.closeConfirmFailed(err));
+  }).finally(() => {
+    closeInFlight = false;
+  });
+}
+
 async function boot() {
   // 主题必须在渲染前定下来，避免浅色闪一下再切深色
   mdviewTheme.init();
@@ -1743,18 +1770,16 @@ async function boot() {
   // 外部修改：后端 Watcher 发现磁盘上的文件被别的进程改了会 emit 这个事件。
   // 只提示，不自动重载——自动重载会冲掉用户未保存的编辑。
   if (listen) {
+    // 必须先确认关窗监听已注册，再告诉宿主可以拦截所有关闭。顺序反过来会
+    // 留下一小段「宿主等前端、前端却还收不到事件」的死锁窗口。
+    try {
+      await listen('close-requested', confirmClose);
+      await invoke('close_guard_ready');
+    } catch {
+      // Tauri 之外预览时没有这条通道；保持浏览器预览可用。
+    }
     listen('external-change', () => {
       toast(zh.toast.externalModified);
-    }).catch(() => {});
-    // 关窗被内核拦下了（有未保存改动）：问一句，确认后放行这一次关闭。
-    // 原生对话框不能放在窗口事件回调里，所以由这里用 async 命令去弹。
-    listen('close-requested', () => {
-      invoke<boolean>('confirm_discard', { action: 'close' })
-        .then((ok) => {
-          if (ok) return invoke('force_close');
-          return undefined;
-        })
-        .catch((err) => toast(zh.toast.closeConfirmFailed(err)));
     }).catch(() => {});
     // macOS 原生菜单栏点选后，Rust 侧把动作名 emit 过来。
     // 走外壳动作桥而不是直接 runAction：「检查更新」这类纯外壳动作只有桥接得住，
