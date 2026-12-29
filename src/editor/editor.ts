@@ -720,6 +720,10 @@ function toggleFindScope() {
 
 function replaceCurrent() {
   if (!findOpen || findIndex < 0 || !findMatches.length) return;
+  if (window.__mdviewMode === 'reading') {
+    toast(zh.toast.readOnlyReading);
+    return;
+  }
   const match = findMatches[findIndex];
   // 正则模式下 $1 之类的捕获组引用由 find.js 展开；保留大小写也在这里套
   const piece = replacementFor(findHaystack(), match, replaceInput.value, {
@@ -744,6 +748,10 @@ function replaceCurrent() {
 
 function replaceAllMatches() {
   if (!findOpen || !findMatches.length) return;
+  if (window.__mdviewMode === 'reading') {
+    toast(zh.toast.readOnlyReading);
+    return;
+  }
   const text = findHaystack();
   const next = replaceMatches(text, findMatches, replaceInput.value, {
     matcher: findMatcher,
