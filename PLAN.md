@@ -405,7 +405,7 @@ M0–M5 解决的是「内核正确」与「工程结构」，M6 解决的是「
   - 布局：**不套 flex 外壳**，而是给文件面板固定高度 `--files-h`（无工作区时为 0），大纲的 `top` 各自加一次这个变量。这样原生皮肤与 HyperOS 的浮卡片样式互不干扰，`阅读视图大纲贴底` 那两条几何断言不动分毫。自绘滚动条也补了一套 `#files-scroll`，`attachScrollbar` 顺手改成「骨架缺元素就不装」，免得测试页少一个节点就整页崩掉。
   - 工作区是纯视图状态：内核与 `Session` 不知道它存在，根路径记在 localStorage，启动时 `read_folder` 试恢复，目录没了就静默清掉。
   - 测试：`workspace.rs` 单测 6 项（只列 Markdown 与目录 / 空目录 / 文件与不存在的路径报错 / 不区分大小写排序 / 同名不同大小写的定序 / 扩展名判定）、`filetree.ts` 单测 8 项、自检 9 项（菜单项、侧栏出现、列子目录、不列非 Markdown、展开前看不到、懒展开后出现、点文件经 `open_file` 打开、高亮当前文档、可收起）。
-  - **已知取舍**：源码视图里侧栏整体隐藏（与大纲一致）；工作区没有「刷新」按钮，靠重新展开目录拉取最新列表。
+  - ✅ **工作区管理补齐（2026-12-29）**：侧栏不再只能「看」——顶部工具条可新建文件 / 新建文件夹 / 刷新 / 显示工作区，目录行可在此新建，文件与目录行悬停出现重命名 / 在资源管理器中显示 / 删除；新建与重命名用行内输入框（Enter 提交、Esc 取消、失焦提交），文件名不带扩展名自动补 `.md`、拒绝非 Markdown 扩展名与路径分隔符；删除走原生确认框，目录递归删除，若目标下有任何打开且有未保存修改的标签会直接拒绝；重命名后打开的标签、外部修改监听、最近打开列表与其它窗口的侧栏一起改绑新路径（目录改名会带上目录内所有已打开文件）。侧栏还加了全工作区字面量搜索（可切大小写），命中按文件与行展示，点一下打开文件并跳到命中位置；跳过隐藏项、工程目录、符号链接与超大文件。新增命令 `create_workspace_file` / `create_workspace_folder` / `rename_workspace_entry` / `delete_workspace_entry` / `reveal_workspace_entry` / `search_workspace`；测试见 `workspace.rs`、`files.dom.test.ts`。
 
 - ✅ **M6-7 多标签页**（2026-12-29）：一个窗口内可同时打开多篇文档，每个标签是一份独立的 `Session`（各自的撤销栈、光标、脏标记、崩溃副本与外部修改监听）。
   - **架构**：`Sessions` 从「窗口标签 → Session」改成「窗口标签 → 多个 `(doc_id, Session)`」，所有文档级 IPC（`snapshot` / `dispatch` / `load_image` / `reload_file` / `pick_image` / `export_html` / `write_backup` / `close_tab`）都带 `docId`，后端按 `(window, doc_id)` 双键定位。1 号标签沿用旧序号（升级前的崩溃副本继续可读），之后递增；`list_docs` 在启动 / 页面刷新时一次取回窗口里全部标签的全量快照。
@@ -501,11 +501,11 @@ M0–M5 解决的是「内核正确」与「工程结构」，M6 解决的是「
 
 ## 7. 当前进度快照
 
-- 日期：2026-12-29（本轮为 M6-7 多标签页；上一轮为 M6-14 无障碍、M6-9 大文档、M6-10 表格排序、M6-16 反馈入口、M6-13 文案抽取、M6-17 图标核实）
-- 测试：**Rust 431 项全过**（app 156 / markdown 173 / desktop bin 80 + 前端守门 2 / core 5 / support 15），`cargo clippy --workspace --all-targets -- -D warnings` 无告警。前端 **211 项**（25 文件，unit + dom 两个 project：`ime` / `caretline` / `selection` / `dragscroll` / `outline` / `theme` / `update-format` / `find` / `clipboard` / `html-to-md` / `skin` / 侧栏树模型 / 标签页模型 / 快捷键表 / 弹窗陷阱 / CRLF 视图 / 环境能力 / 滚动条 / 图片大纲 / 内核启动 / 标签页接线），由 `pnpm test` 一次跑完
+- 日期：2026-12-29（本轮为工作区管理：新建 / 重命名 / 删除 / 刷新 / 资源管理器显示 / 全工作区搜索；此前为 M6-7 多标签页、M6-14 无障碍、M6-9 大文档、M6-10 表格排序、M6-16 反馈入口、M6-13 文案抽取、M6-17 图标核实）
+- 测试：**Rust 438 项全过**（app 156 / markdown 173 / desktop bin 87 + 前端守门 2 / core 5 / support 15），`cargo clippy --workspace --all-targets -- -D warnings` 无告警。前端 **212 项**（26 文件，unit + dom 两个 project：`ime` / `caretline` / `selection` / `dragscroll` / `outline` / `theme` / `update-format` / `find` / `clipboard` / `html-to-md` / `skin` / 侧栏树模型 / 标签页模型 / 快捷键表 / 弹窗陷阱 / CRLF 视图 / 环境能力 / 滚动条 / 图片大纲 / 内核启动 / 标签页接线 / 侧栏管理），由 `pnpm test` 一次跑完
 - 前端工程：`pnpm build`（含 `vue-tsc --noEmit`）通过；`src/` 为 Vite + Vue 工程根，产物 `dist/` 不入库，`cargo` 直跑前必须先 build
 - 桌面端已能起窗：`pnpm tauri dev -- -- <file>`。日志里出现「前端就绪：N 块 / M 停靠点」才说明页面与 IPC 都活着
-- 自检：`pnpm tauri dev -- -- tests/fixtures/selftest.md --self-test`，日志出现「自检通过：OK 172/172」即链路通（含 IME 11 项、上下移动 7 项、Home/End 2 项、点击空白 2 项、**拖动自动滚动 3 项**、视口 1 项、全选/复制/剪切 8 项、**M2 大纲/主题 15 项**、**表格 8 项**、**文件/新建/另存为/导出 11 项**、**文件侧栏 9 项**、**编码 4 项**、**字数 2 项**、**查找替换 8 项**、**Tab 缩进 2 项**、**链接/图片编辑 6 项**、**行内格式 5 项**、**插入 4 项**、**偏好设置 5 项**、**帮助 11 项**、**无障碍 15 项**、**大文档 5 项**、**表格排序 6 项**、**多标签 9 项**）。**失败时报告写进 `logs/error.log` 而不是 `mdview.log`**，排查别只看后一个
+- 自检：`pnpm tauri dev -- -- tests/fixtures/selftest.md --self-test`，日志出现「自检通过：OK 173/173」即链路通（含 IME 11 项、上下移动 7 项、Home/End 2 项、点击空白 2 项、**拖动自动滚动 3 项**、视口 1 项、全选/复制/剪切 8 项、**M2 大纲/主题 15 项**、**表格 8 项**、**文件/新建/另存为/导出 11 项**、**文件侧栏 9 项**、**编码 4 项**、**字数 2 项**、**查找替换 8 项**、**Tab 缩进 2 项**、**链接/图片编辑 6 项**、**行内格式 5 项**、**插入 4 项**、**偏好设置 5 项**、**帮助 11 项**、**无障碍 15 项**、**大文档 5 项**、**表格排序 6 项**、**多标签 9 项**）。**失败时报告写进 `logs/error.log` 而不是 `mdview.log`**，排查别只看后一个
   - **已知 flake（2026-11-27 记）**：`拖到边缘会自动向下滚` 偶发报 `+0px`，同一份代码连跑即恢复。它靠真实指针事件与 rAF 时序，机器忙或窗口没拿到焦点时会漏掉滚动。判定方法：先复跑一次，仍红才当回归——当天就是这么排除的（首跑 162/163，复跑 163/163）
   - 样张必须是 `tests/fixtures/selftest.md`：首块是标题、第二块是**单行**段落、第三块是列表，且总长可滚 200px 以上。随手拿长段落文档跑会误报三项——软换行会让 `End` 落在视觉行尾、让 `↓` 停在同块第二行，而用例的假设是「一块一行」
   - **必须走 `pnpm tauri dev`**：debug 构建会按 `devUrl` 加载 `http://localhost:1450`，没有 Vite 时窗口标题只有配置里的 `mdview`、页面白屏、日志停在「启动」一行——不是回归。想直接用 `target/debug/mdview-desktop.exe` 跑自检，手工起的 Vite **必须绑 IPv4**（`pnpm dev --host 127.0.0.1`，别再夹一层 `--`：pnpm 会把 `--` 原样传给 vite，host 不生效）：Vite 默认在这台机器上只监听 `[::1]`，WebView2 打不开 `localhost` 时同样白屏，且 CDP 里页面的 `title` 会停在 `about:blank`

@@ -51,6 +51,55 @@ pub fn open_path(path: &str) -> Result<(), String> {
     open_external(path)
 }
 
+/// 在系统文件管理器里选中一个本地文件 / 目录（「在资源管理器中显示」）。
+///
+/// 与 [`open_path`] 不同：打开目录是把目录本身作为窗口打开，这里是定位到
+/// 它的父窗口并选中它。失败时把原始系统错误带回去给前端 toast。
+pub fn reveal_path(path: &str) -> Result<(), String> {
+    if path.trim().is_empty() {
+        return Err("路径为空".to_owned());
+    }
+    let target = std::path::Path::new(path);
+    if !target.exists() {
+        return Err("路径已不存在".to_owned());
+    }
+    reveal_target(target)
+}
+
+#[cfg(windows)]
+fn reveal_target(target: &std::path::Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+
+    // explorer 的参数解析不吃普通 argv 引号拼接；/select,"路径" 必须作为
+    // 一个原始参数传过去，路径里的空格与逗号才不会被拆开。
+    let mut cmd = std::process::Command::new("explorer.exe");
+    cmd.raw_arg(format!("/select,\"{}\"", target.display()));
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|err| format!("启动资源管理器失败：{err}"))
+}
+
+#[cfg(target_os = "macos")]
+fn reveal_target(target: &std::path::Path) -> Result<(), String> {
+    std::process::Command::new("open")
+        .arg("-R")
+        .arg(target)
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| format!("启动 Finder 失败：{err}"))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn reveal_target(target: &std::path::Path) -> Result<(), String> {
+    // 桌面环境没有统一的「选中文件」接口，退而打开它所在的目录
+    let dir = target.parent().unwrap_or(target);
+    std::process::Command::new("xdg-open")
+        .arg(dir)
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| format!("启动文件管理器失败：{err}"))
+}
+
 /// Windows：直接调 `ShellExecuteW`。
 ///
 /// 不引 `tauri-plugin-opener`：本项目已经用裸 Win32 做过原子替换（见

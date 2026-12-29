@@ -87,6 +87,28 @@ pub fn remember(app: &AppHandle, path: &Path) {
     write_to(&store, &items);
 }
 
+/// 工作区里文件 / 目录改名后，最近列表里的路径跟着改掉；否则菜单里还留着旧路径。
+pub fn rebase(app: &AppHandle, old: &Path, new: &Path) {
+    let Some(store) = store_path(app) else {
+        return;
+    };
+    let _guard = STORE_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    let mut items = read_from(&store);
+    let mut changed = false;
+    for item in &mut items {
+        if let Some(target) = crate::workspace::rebased(old, new, Path::new(item)) {
+            let next = target.display().to_string();
+            if next != *item {
+                *item = next;
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        write_to(&store, &items);
+    }
+}
+
 /// 清空列表（菜单里的「清除记录」）。
 pub fn clear(app: &AppHandle) {
     let Some(store) = store_path(app) else {

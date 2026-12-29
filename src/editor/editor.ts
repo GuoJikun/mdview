@@ -1320,6 +1320,48 @@ function announce(text: string): void {
   el.textContent = lastAnnounce;
 }
 
+/** 按路径分段比较，把 old 下的候选路径映射到 new 下（文件或整个目录改名）。 */
+function rebaseWorkspacePath(
+  oldPath: string,
+  newPath: string,
+  candidate: string | null,
+): string | null {
+  if (!candidate) return candidate;
+  if (samePath(candidate, oldPath)) return newPath;
+  const split = (p: string): string[] =>
+    p.replace(/\\/g, '/').replace(/\/+$/, '').split('/');
+  const candParts = split(candidate);
+  const oldParts = split(oldPath);
+  if (candParts.length <= oldParts.length) return candidate;
+  for (let i = 0; i < oldParts.length; i += 1) {
+    if (candParts[i].toLowerCase() !== oldParts[i].toLowerCase()) return candidate;
+  }
+  const sep = newPath.includes('\\') ? '\\' : '/';
+  return [...split(newPath), ...candParts.slice(oldParts.length)].join(sep);
+}
+
+/** 工作区里文件/目录改名或删除后：刷新标签路径与当前文档路径。 */
+function applyWorkspaceChange(change: mdviewFiles.WorkspaceChange) {
+  if (change.action !== 'renamed' || !change.new) return;
+  let touched = false;
+  tabs = tabs.map((tab) => {
+    const next = rebaseWorkspacePath(change.old, change.new!, tab.path);
+    if (next === tab.path) return tab;
+    touched = true;
+    return { ...tab, path: next };
+  });
+  if (meta.path) {
+    const next = rebaseWorkspacePath(change.old, change.new, meta.path);
+    if (next !== meta.path) {
+      meta.path = next;
+      mdviewFiles.markActive(meta.path);
+      renderStatus();
+      return;
+    }
+  }
+  if (touched) pushShellState();
+}
+
 /** 路径里的文件名部分（Windows 与 POSIX 两种分隔符都要认）。 */
 function baseName(path: string): string {
   const cut = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
@@ -1375,6 +1417,24 @@ async function switchToDocInline(
     activeDocId = previous;
     throw err;
   }
+}
+
+/** 全文搜索命中：打开对应文件后把光标落到命中的字节位置（最近的停靠点）。 */
+function jumpToByte(byte: number): void {
+  if (!byteStops.length) return;
+  let lo = 0;
+  let hi = byteStops.length - 1;
+  let target = byteStops[0].b;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (byteStops[mid].byte <= byte) {
+      target = byteStops[mid].b;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  send({ kind: 'setCaret', stop: target, extend: false });
 }
 
 /**
@@ -1461,7 +1521,7 @@ function activateRelativeTab(delta: number) {
 }
 
 /** 按路径打开。最近列表、拖放、侧栏、二次启动共用同一条队列。 */
-function openPath(path: string) {
+function openPath(path: string, goto?: { byte: number }) {
   // 先把 textarea 里尚在去抖窗口内的编辑入队，宿主才能看到正确的 dirty；
   // 否则旧源码既可能无提示丢失，也可能在新文档打开后才写进新会话。
   flushSource();
@@ -1469,11 +1529,13 @@ function openPath(path: string) {
     const existing = findTabByPath(tabs, path);
     if (existing) {
       await switchToDocInline(existing.id);
+      if (goto) jumpToByte(goto.byte);
       return;
     }
     const opened = await invoke<DocSnapshot | null>('open_file', { path });
     if (!opened) return;
     await receiveOpenedDoc(opened, true);
+    if (goto) jumpToByte(goto.byte);
     toast(zh.toast.fileOpened);
     refreshRecent();
   }).catch((err) => toast(zh.toast.fileOpenFailed(err)));
@@ -2065,6 +2127,13 @@ async function boot() {
     }).catch(() => {});
     // 别的窗口打开/另存/清空过文件：本窗口的「最近打开」也要跟着刷新
     listen('recent-changed', () => refreshRecent()).catch(() => {});
+    // 工作区里文件被改名 / 删除：刷新侧栏树，并让打开着的标签跟上新路径
+    listen<mdviewFiles.WorkspaceChange>('workspace-changed', (event) => {
+      const change = event.payload;
+      if (!change || typeof change !== 'object') return;
+      applyWorkspaceChange(change);
+      void mdviewFiles.handleWorkspaceChange(change);
+    }).catch(() => {});
     // 拖放打开：宿主只负责判定「落进来的是不是 Markdown」，打开仍走 open_file，
     // 这样未保存改动的确认、最近列表的更新都与菜单打开完全一致。
     listen<unknown>('drop-open', (event) => {
@@ -2200,6 +2269,9 @@ function blockBounds(): { start: number; end: number } | null {
 }
 
 window.addEventListener('keydown', (event) => {
+  // 侧栏里的内联输入框 / 按钮自己处理键盘：不能把在输入框里敲的字送进正文，
+  // 也不能让空格在按钮上冒泡成正文输入。
+  if (event.target instanceof Element && event.target.closest('#files')) return;
   // 查找 / 替换：任何视图都要能唤起，必须排在下面各视图分支之前。
   const accel = event.ctrlKey || event.metaKey;
   const accelKey = event.key.toLowerCase();
@@ -2463,9 +2535,14 @@ type WindowWithClipboard = Window & { clipboardData?: DataTransfer };
 window.addEventListener('paste', (event) => {
   // 源码视图：让 textarea 原生粘贴源文本，随后 input 事件整篇同步给内核。
   if (window.__mdviewMode === 'source') return;
-  // 查找 / 替换 / 链接面板里的输入框自己处理粘贴，别把内容插进正文
+  // 查找 / 替换 / 链接面板 / 侧栏内联输入框里的输入自己处理粘贴，别把内容插进正文
   const target = event.target instanceof HTMLElement ? event.target : null;
-  if (target && (target.closest('#findbar') || target.closest('#linkedit'))) return;
+  if (
+    target &&
+    (target.closest('#findbar') || target.closest('#linkedit') || target.closest('#files'))
+  ) {
+    return;
+  }
   // Windows 上 `clipboardData` 一定在；老 WebView 才有 window 兜底，故一并保留
   const data = event.clipboardData ?? (window as WindowWithClipboard).clipboardData;
   const text = data?.getData('text/plain') ?? '';
@@ -3548,7 +3625,11 @@ window.__mdviewSelfTest = async function () {
       press('Tab');
       await queue;
       const tabbed = await invoke<Snapshot>('snapshot', { docId: activeDocId });
-      check('Tab 在段落插入两个空格', tabbed.source === '  青', JSON.stringify(tabbed.source));
+      // 缩进宽度是用户偏好（默认 2）：不能写死两个空格，否则改过偏好的人
+      // 跑自检会被当成回归
+      const tabWidth = ' '.repeat(mdviewPrefs.prefs.indent);
+      check('Tab 在段落插入偏好宽度的空格', tabbed.source === `${tabWidth}青`,
+        JSON.stringify(tabbed.source));
       press('Tab', true);
       await queue;
       const outdented = await invoke<Snapshot>('snapshot', { docId: activeDocId });

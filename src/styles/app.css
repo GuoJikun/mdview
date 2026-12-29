@@ -454,12 +454,21 @@ html.custom-titlebar #files::-webkit-scrollbar { width: 0; height: 0; display: n
   font-weight: 600; color: var(--muted); letter-spacing: .02em;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-#files .ft-close {
+#files .ft-head-actions,
+#files .ft-row-actions {
+  display: inline-flex; align-items: center; gap: 1px; flex: none;
+}
+#files .ft-row-actions { opacity: 0; transition: opacity 60ms ease; }
+#files .ft-row:hover .ft-row-actions,
+#files .ft-row:focus-within .ft-row-actions { opacity: 1; }
+#files .ft-close,
+#files .ft-act {
   flex: none; display: inline-flex; align-items: center; justify-content: center;
   width: 18px; height: 18px; padding: 0; border: 0; border-radius: 4px;
   background: transparent; color: var(--faint); cursor: pointer;
 }
-#files .ft-close:hover { background: var(--outline-hover); color: var(--fg); }
+#files .ft-close:hover,
+#files .ft-act:hover { background: var(--outline-hover); color: var(--fg); }
 #files .ft-row {
   display: flex; align-items: center; gap: 4px;
   padding: 4px 8px; border-radius: 4px; margin: 1px 0;
@@ -475,14 +484,55 @@ html.custom-titlebar #files::-webkit-scrollbar { width: 0; height: 0; display: n
   width: 12px; height: 12px;
 }
 #files .ft-caret .i,
-#files .ft-close .i {
+#files .ft-close .i,
+#files .ft-act .i {
   width: 12px; height: 12px; flex: none;
   fill: none; stroke: currentColor; stroke-width: 2;
   stroke-linecap: round; stroke-linejoin: round;
 }
 #files .ft-row.open .ft-caret .i { transform: rotate(90deg); }
-#files .ft-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#files .ft-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 #files .ft-note { padding: 2px 8px; color: var(--faint); }
+/* 侧栏内联编辑（新建 / 重命名）：输入框撑满剩余宽度，与文件名左对齐 */
+#files .ft-edit-row { display: flex; align-items: center; margin: 1px 0; padding-right: 6px; }
+#files .ft-input {
+  flex: 1 1 auto; min-width: 0; height: 22px; padding: 0 5px;
+  font: inherit; font-size: 12.5px; color: var(--fg);
+  background: var(--bg); border: 1px solid var(--accent); border-radius: 4px;
+  outline: none; box-shadow: 0 0 0 2px var(--accent-soft);
+}
+#files .ft-row.editing { overflow: visible; }
+#files .ft-row.editing .ft-input { height: 22px; }
+/* 工作区搜索：输入框 + 大小写开关；有查询时列表换成命中行 */
+#files .ft-search-row { display: flex; align-items: center; gap: 3px; padding: 0 4px 8px; }
+#files .ft-search {
+  flex: 1 1 auto; min-width: 0; height: 24px; padding: 0 7px;
+  font: inherit; font-size: 12.5px; color: var(--fg);
+  background: var(--bg); border: 1px solid var(--outline-border); border-radius: 5px;
+  outline: none;
+}
+#files .ft-search:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+#files .ft-search-case {
+  flex: none; height: 22px; min-width: 24px; padding: 0 4px;
+  font: 600 11px/1 var(--font-ui); color: var(--muted);
+  background: transparent; border: 1px solid transparent; border-radius: 4px;
+  cursor: pointer;
+}
+#files .ft-search-case:hover { background: var(--outline-hover); color: var(--fg); }
+#files .ft-search-case.on { color: #fff; background: var(--accent); }
+#files .ft-hit {
+  display: flex; flex-direction: column; gap: 1px; padding: 4px 6px;
+  border-radius: 4px; margin: 1px 0; cursor: pointer; overflow: hidden;
+}
+#files .ft-hit:hover { background: var(--outline-hover); }
+#files .ft-hit-loc {
+  color: var(--outline-active-fg); font-size: 12px; font-weight: 600;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#files .ft-hit-text {
+  color: var(--muted); font-size: 12px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 
 /* 大纲侧栏：固定在左侧，正文靠右边距让出位置。工作区打开时上沿让出文件侧栏 */
 #outline {

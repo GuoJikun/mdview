@@ -388,6 +388,15 @@ impl Session {
         *self.state.lock().expect("状态锁中毒") = fresh;
     }
 
+    /// 工作区里把文件 / 目录改名后，把打开的标签同步改绑到新路径。
+    ///
+    /// 编码也按新路径重新识别一次（GBK 文件改名后保存仍按 GBK 写回）。
+    pub fn repath(&self, new_path: PathBuf) {
+        self.files.remember_from_disk(&new_path);
+        let mut app = self.state.lock().expect("状态锁中毒");
+        app.repath(new_path, &self.files);
+    }
+
     /// 是否有未保存的改动。关窗与换文档前的守卫据此决定要不要问一句。
     pub fn is_dirty(&self) -> bool {
         self.state.lock().is_ok_and(|app| app.dirty)
@@ -681,6 +690,33 @@ mod tests {
         let session = session("未命名");
         assert!(session.reload_file().unwrap().is_none());
         assert_eq!(session.text(), "未命名");
+    }
+
+    #[test]
+    fn repath_rebinds_open_session_after_file_is_renamed() {
+        let dir = std::env::temp_dir().join(format!("mdview-repath-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = dir.join("旧.md");
+        let new = dir.join("新.md");
+        std::fs::write(&old, "原内容").unwrap();
+        let session = Session::open(Some(old.clone())).unwrap();
+        std::fs::rename(&old, &new).unwrap();
+
+        session.repath(new.clone());
+        assert_eq!(session.snapshot().path.as_deref(), Some(new.to_str().unwrap()));
+        assert!(!session.is_dirty(), "改名不该把干净文档标脏");
+        assert!(
+            !session.externally_modified(),
+            "改名后的新路径指纹要同步，不能误报外部修改"
+        );
+
+        // 改过内容再改名：保存必须写回新路径，不能在旧路径重建一份
+        session.dispatch(Wire::InsertText { text: "甲".into() });
+        assert!(session.dispatch(Wire::Save).saved);
+        assert!(!old.exists(), "旧路径不应被重新创建");
+        assert!(std::fs::read_to_string(&new).unwrap().contains('甲'));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -261,6 +261,16 @@ struct ExternalChange {
     path: String,
 }
 
+/// 工作区里文件被新建 / 改名 / 删除后广播给所有窗口的变更事件。
+///
+/// 侧栏据此刷新，已打开的标签据此把路径改绑到新名字（或知道文件没了）。
+#[derive(Clone, serde::Serialize)]
+struct WorkspaceChange {
+    action: String,
+    old: String,
+    new: Option<String>,
+}
+
 /// 打开 / 新建标签的返回：新标签的 id 与它的全量快照。
 #[derive(serde::Serialize)]
 struct DocSnapshot {
@@ -721,6 +731,185 @@ async fn open_folder(
 #[tauri::command]
 async fn read_folder(path: String) -> Result<workspace::FolderListing, String> {
     workspace::read_dir(Path::new(&path))
+}
+
+/// 工作区侧栏「新建文件」：空 Markdown 文件，名字不带扩展名时自动补 `.md`。
+#[tauri::command]
+fn create_workspace_file(
+    root: String,
+    dir: String,
+    name: String,
+) -> Result<workspace::Entry, String> {
+    if !workspace::within_root(Path::new(&root), Path::new(&dir)) {
+        return Err("只能在当前工作区内新建文件".to_string());
+    }
+    log::info!("工作区新建文件：{} / {name}", dir);
+    workspace::create_file(Path::new(&dir), &name)
+}
+
+/// 工作区侧栏「新建文件夹」。
+#[tauri::command]
+fn create_workspace_folder(
+    root: String,
+    dir: String,
+    name: String,
+) -> Result<workspace::Entry, String> {
+    if !workspace::within_root(Path::new(&root), Path::new(&dir)) {
+        return Err("只能在当前工作区内新建文件夹".to_string());
+    }
+    log::info!("工作区新建文件夹：{} / {name}", dir);
+    workspace::create_folder(Path::new(&dir), &name)
+}
+
+/// 把指定标签会话的文件路径改绑到重命名后的新路径。
+///
+/// 目录改名时，打开在旧目录下的文件也要跟着改（见 `workspace::rebased`）。
+/// 返回改绑的标签数，供日志记录。
+fn rebind_open_sessions(sessions: &Sessions, old: &Path, new: &Path) -> usize {
+    let mut rebound = 0;
+    for (label, doc_id, session) in sessions.entries() {
+        let Some(current) = session.watch_path() else {
+            continue;
+        };
+        if let Some(target) = workspace::rebased(old, new, &current) {
+            session.repath(target.clone());
+            rebound += 1;
+            log::info!(
+                "重命名改绑标签：窗口={label} 标签={doc_id} {} → {}",
+                current.display(),
+                target.display()
+            );
+        }
+    }
+    rebound
+}
+
+/// 工作区侧栏「重命名」：同一目录内改名；打开着的标签同步改绑，不丢内容与撤销栈。
+#[tauri::command]
+fn rename_workspace_entry(
+    app: tauri::AppHandle,
+    sessions: tauri::State<'_, Sessions>,
+    root: String,
+    path: String,
+    new_name: String,
+) -> Result<workspace::Entry, String> {
+    let root_path = workspace::absolute(Path::new(&root));
+    let old_path = workspace::absolute(Path::new(&path));
+    if !workspace::inside_root(&root_path, &old_path) {
+        return Err("只能重命名当前工作区里的项目".to_string());
+    }
+    let entry = workspace::rename_entry(&old_path, &new_name)?;
+    let new_path = PathBuf::from(&entry.path);
+    let rebound = rebind_open_sessions(&sessions, &old_path, &new_path);
+    recent::rebase(&app, &old_path, &new_path);
+    refresh_native_menu(&app);
+    let _ = app.emit("recent-changed", ());
+    let _ = app.emit(
+        "workspace-changed",
+        WorkspaceChange {
+            action: "renamed".to_string(),
+            old: old_path.to_string_lossy().into_owned(),
+            new: Some(entry.path.clone()),
+        },
+    );
+    log::info!(
+        "工作区重命名：{} → {}（改绑 {rebound} 个标签）",
+        old_path.display(),
+        new_path.display()
+    );
+    Ok(entry)
+}
+
+/// 工作区侧栏「删除」：原生确认框；有未保存改动的打开标签会先拦住；
+/// 删除后广播事件让各窗口的侧栏刷新。
+#[tauri::command]
+async fn delete_workspace_entry(
+    app: tauri::AppHandle,
+    sessions: tauri::State<'_, Sessions>,
+    root: String,
+    path: String,
+) -> Result<bool, String> {
+    let root_path = workspace::absolute(Path::new(&root));
+    let target = workspace::absolute(Path::new(&path));
+    if !workspace::inside_root(&root_path, &target) {
+        return Err("只能删除当前工作区里的项目".to_string());
+    }
+    // 打开中的标签若还有未保存改动，先拦住：删了磁盘文件之后保存会把它重新建出来，
+    // 用户大概率不想看到这种「删了又回来」。
+    let dirty = sessions
+        .entries()
+        .into_iter()
+        .filter_map(|(label, doc_id, session)| {
+            let current = session.watch_path()?;
+            let affected = workspace::rebased(&target, &target, &current).is_some();
+            (affected && session.is_dirty()).then(|| {
+                log::warn!(
+                    "拒绝删除：窗口={label} 标签={doc_id} 有未保存修改 {}",
+                    current.display()
+                );
+                current.display().to_string()
+            })
+        })
+        .next();
+    if let Some(name) = dirty {
+        return Err(format!(
+            "「{}」还有未保存的修改，请先保存或关闭对应标签再删除",
+            name.rsplit(['/', '\\']).next().unwrap_or(&name)
+        ));
+    }
+    if !app.state::<RunMode>().self_test {
+        let meta =
+            std::fs::metadata(&target).map_err(|err| format!("找不到要删除的项目：{err}"))?;
+        let is_dir = meta.is_dir();
+        let name = target
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| target.display().to_string());
+        let message = if is_dir {
+            format!("删除文件夹「{name}」及其中所有内容？\n\n此操作不可撤销。")
+        } else {
+            format!("删除文件「{name}」？\n\n此操作不可撤销。")
+        };
+        let ok = app
+            .dialog()
+            .message(message)
+            .title("删除")
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "删除".to_string(),
+                "取消".to_string(),
+            ))
+            .blocking_show();
+        if !ok {
+            return Ok(false);
+        }
+    }
+    workspace::delete_entry(&target)?;
+    let _ = app.emit(
+        "workspace-changed",
+        WorkspaceChange {
+            action: "deleted".to_string(),
+            old: target.to_string_lossy().into_owned(),
+            new: None,
+        },
+    );
+    log::info!("工作区删除：{}", target.display());
+    Ok(true)
+}
+
+/// 工作区侧栏「在资源管理器中显示」。
+#[tauri::command]
+fn reveal_workspace_entry(path: String) -> Result<(), String> {
+    link::reveal_path(&path)
+}
+
+/// 工作区全文搜索：递归扫描根目录下的 Markdown 文件，返回命中行与字节偏移。
+#[tauri::command]
+fn search_workspace(
+    root: String,
+    query: String,
+    case_sensitive: bool,
+) -> Result<workspace::SearchResult, String> {
+    workspace::search(Path::new(&root), &query, case_sensitive)
 }
 
 /// 帮助 → 打开日志目录：反馈问题时用户要做的第一件事就是找到它。
@@ -1645,6 +1834,12 @@ fn main() {
             open_file,
             open_folder,
             read_folder,
+            create_workspace_file,
+            create_workspace_folder,
+            rename_workspace_entry,
+            delete_workspace_entry,
+            reveal_workspace_entry,
+            search_workspace,
             reload_file,
             pick_image,
             write_backup,

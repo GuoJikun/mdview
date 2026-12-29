@@ -440,6 +440,16 @@ impl AppState {
         }
     }
 
+    /// 文件在磁盘上被重命名 / 移动之后同步文档路径与指纹。
+    ///
+    /// 不改正文、撤销栈与脏标记：重命名不会改变文件内容，脏文档重命名后
+    /// 仍然是脏的，下次保存会写到新路径；干净文档的指纹刷新成新路径的指纹，
+    /// 外部修改监听不会把这次改名误报成冲突。
+    pub fn repath(&mut self, path: PathBuf, files: &impl FileStore) {
+        self.saved_fingerprint = files.fingerprint(&path).ok();
+        self.path = Some(path);
+    }
+
     /// 写盘并刷新路径/指纹/脏标记。`Save` 与 `SaveTo` 共用这一段。
     ///
     /// 写成功才改绑路径：失败时文档仍指向原文件，用户可以换个地方再存，
