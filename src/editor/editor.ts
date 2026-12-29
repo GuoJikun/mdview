@@ -1262,8 +1262,13 @@ function refreshEmptyRecent() {
  */
 function pushShellState() {
   syncActiveTab();
-  // 单标签时不显示标签栏（保持原几何逐像素不变）；两个以上才露出
-  document.documentElement.classList.toggle('has-tabs', tabs.length > 1);
+  // 单标签时不显示标签栏（保持原几何逐像素不变）；两个以上才露出。
+  // 标签栏显隐会改变滚动条上沿，切过阈值时立即重算自绘滚动条。
+  const hasTabs = tabs.length > 1;
+  if (document.documentElement.classList.contains('has-tabs') !== hasTabs) {
+    document.documentElement.classList.toggle('has-tabs', hasTabs);
+    window.__mdviewRefreshScrollbar?.();
+  }
   const bridge = window.__mdviewBridge;
   if (!bridge) return;
   bridge.set({
@@ -1442,6 +1447,8 @@ function closeTab(docId: number = activeDocId) {
       await switchToDocInline(next);
     } else {
       pushShellState();
+      // 关掉最后一个非活动标签时标签栏会收起，滚动条上沿要跟着回到标题栏下沿
+      if (window.__mdviewRefreshScrollbar) window.__mdviewRefreshScrollbar();
       focusActiveEditor();
     }
   }).catch((err) => toast(zh.toast.tabCloseFailed(err)));
@@ -3993,6 +4000,11 @@ window.__mdviewSelfTest = async function () {
       check('多标签：标签栏可点击',
         !!tabbarEl && getComputedStyle(tabbarEl).pointerEvents !== 'none',
         tabbarEl ? getComputedStyle(tabbarEl).pointerEvents : '无标签栏');
+      const tabRect = tabbarEl?.getBoundingClientRect();
+      const vtrack = document.getElementById('vscroll')?.getBoundingClientRect();
+      check('多标签：正文滚动条从标签栏下方开始',
+        !!tabRect && !!vtrack && vtrack.top >= tabRect.bottom - 1,
+        vtrack && tabRect ? `轨道 top=${Math.round(vtrack.top)} / 标签栏 bottom=${Math.round(tabRect.bottom)}` : '缺少节点');
 
       send({ kind: 'insertText', text: '标签乙' });
       await queue;

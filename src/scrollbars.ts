@@ -19,6 +19,19 @@ function insetTo(el: Element | null, edge: 'top' | 'bottom'): number {
   return window.innerHeight - (edge === 'top' ? rect.top : rect.bottom);
 }
 
+/** 顶部固定外壳（标题栏 + 多标签时的标签栏）的下沿。
+ *
+ *  标签栏是 DOM 里后挂上去的，单标签时 display:none、高度为 0；多标签时
+ *  正文滚动条必须从标签栏下面开始，否则轨道会伸进标签栏、滑块被页签压住
+ *  或从标签栏底下穿出来。 */
+function chromeBottom(): number {
+  const titlebar = document.getElementById('titlebar');
+  const tabbar = document.getElementById('tabbar');
+  const titleBottom = titlebar ? titlebar.getBoundingClientRect().bottom : 0;
+  const tabBottom = tabbar ? tabbar.getBoundingClientRect().bottom : 0;
+  return Math.max(titleBottom, tabBottom);
+}
+
 interface ScrollEdges {
   top?: number;
   bottom?: number;
@@ -138,13 +151,10 @@ function docScrollSpec(): ScrollSpec {
     // 标题栏现在由 Vue 渲染，必须惰性取，模块求值时它还不存在。
     // 用 rect.bottom 而不是 height：胶囊状态栏离窗口底边有 10px 缝，
     // 取 height 会让轨道伸进那道缝、滑块压到胶囊上。
-    edges: () => {
-      const titlebar = document.getElementById('titlebar');
-      return {
-        top: titlebar ? titlebar.getBoundingClientRect().bottom : 0,
-        bottom: insetTo(document.getElementById('bar'), 'top'),
-      };
-    },
+    edges: () => ({
+      top: chromeBottom(),
+      bottom: insetTo(document.getElementById('bar'), 'top'),
+    }),
   };
 }
 
@@ -164,10 +174,9 @@ function outlineScrollSpec(): ScrollSpec {
     // 另外皮肤可以把侧栏做成浮动卡片：此时卡片底边比状态栏高，轨道要停在
     // 卡片底边，取两者中更靠上的那个。
     edges: () => {
-      const titlebar = document.getElementById('titlebar');
       const navTop = nav.getBoundingClientRect().top;
       return {
-        top: Math.max(titlebar ? titlebar.getBoundingClientRect().bottom : 0, navTop),
+        top: Math.max(chromeBottom(), navTop),
         bottom: Math.max(insetTo(document.getElementById('bar'), 'top'), insetTo(nav, 'bottom')),
       };
     },
@@ -188,10 +197,9 @@ function filesScrollSpec(): ScrollSpec {
     // 轨道与面板等高：上沿避开标题栏，下沿停在面板自己的底边（面板只占侧栏
     // 上半段，轨道跟着它收，不然滑块会压到大纲上）。
     edges: () => {
-      const titlebar = document.getElementById('titlebar');
       const box = panel.getBoundingClientRect();
       return {
-        top: Math.max(titlebar ? titlebar.getBoundingClientRect().bottom : 0, box.top),
+        top: Math.max(chromeBottom(), box.top),
         bottom: window.innerHeight - box.bottom,
       };
     },
