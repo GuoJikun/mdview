@@ -122,6 +122,7 @@ fn save_in(dir: &Path, label: &str, path: Option<&Path>, text: &str) -> Result<(
 }
 
 /// 读副本。返回 (元数据, 正文)。文件不全或解析失败一律当作没有副本。
+#[cfg(test)]
 fn load_in(dir: &Path, label: &str, path: Option<&Path>) -> Option<(BackupMeta, String)> {
     let current = paths(dir, label, path);
     if let Some(record) = load_at(current) {
@@ -131,6 +132,7 @@ fn load_in(dir: &Path, label: &str, path: Option<&Path>) -> Option<(BackupMeta, 
     load_at(legacy_paths(dir, path?))
 }
 
+#[cfg(test)]
 fn load_at((body_path, meta_path): (PathBuf, PathBuf)) -> Option<(BackupMeta, String)> {
     let meta: BackupMeta = serde_json::from_str(&fs::read_to_string(meta_path).ok()?).ok()?;
     let text = fs::read_to_string(body_path).ok()?;
@@ -181,14 +183,7 @@ fn is_current(recorded: Option<u64>, current: Option<u64>) -> bool {
 }
 
 /// 待恢复的副本：存在、有内容，且不比磁盘旧。
-pub(crate) fn pending(
-    app: &AppHandle,
-    label: &str,
-    path: Option<&Path>,
-) -> Option<(BackupMeta, String)> {
-    pending_in(&dir(app)?, label, path)
-}
-
+#[cfg(test)]
 fn pending_in(dir: &Path, label: &str, path: Option<&Path>) -> Option<(BackupMeta, String)> {
     let (meta, text) = load_in(dir, label, path)?;
     if text.is_empty() {
@@ -199,6 +194,86 @@ fn pending_in(dir: &Path, label: &str, path: Option<&Path>) -> Option<(BackupMet
         return None;
     }
     Some((meta, text))
+}
+
+/// 副本 key 是否属于某个窗口。
+///
+/// 第一个标签沿用旧的窗口标签（兼容升级前的副本），其余标签的 key 是
+/// `<窗口标签>--<标签序号>`（见 `main.rs` 的 `backup_key`）。窗口标签
+/// `main` / `doc-1` 本身不含 `--`，所以前缀不会互相误伤。
+fn key_belongs_to_window(key: &str, window: &str) -> bool {
+    if key == window {
+        return true;
+    }
+    key.strip_prefix(window)
+        .and_then(|rest| rest.strip_prefix("--"))
+        .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// 某个窗口下所有待恢复的副本（多标签：崩溃时可能多个标签都脏）。
+///
+/// 返回 `(副本 key, 元数据, 正文)`，同一路径只保留最新的一份（升级前后可能
+/// 同时存在新旧命名的两对文件）。没有副件的 `.md` 或过时副本都跳过。
+pub(crate) fn pending_for_window(
+    app: &AppHandle,
+    window: &str,
+) -> Vec<(String, BackupMeta, String)> {
+    let Some(dir) = dir(app) else {
+        return Vec::new();
+    };
+    pending_for_window_in(&dir, window)
+}
+
+fn pending_for_window_in(dir: &Path, window: &str) -> Vec<(String, BackupMeta, String)> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(String, BackupMeta, String)> = Vec::new();
+    for entry in entries.flatten() {
+        let meta_path = entry.path();
+        if meta_path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(meta) = fs::read_to_string(&meta_path)
+            .ok()
+            .and_then(|json| serde_json::from_str::<BackupMeta>(&json).ok())
+        else {
+            continue;
+        };
+        let key = meta.label.clone();
+        if !key_belongs_to_window(&key, window) {
+            continue;
+        }
+        let Some(text) = fs::read_to_string(meta_path.with_extension("md")).ok() else {
+            continue;
+        };
+        if text.is_empty() {
+            continue;
+        }
+        let path = meta.path.as_deref().map(Path::new);
+        if !is_current(meta.disk_mtime, disk_mtime(path)) {
+            log::info!("副本已过时（文件在备份后被改过），跳过：{key}");
+            continue;
+        }
+        found.push((key, meta, text));
+    }
+    // 同一路径只留最新的一份；未命名文档（path = None）各标签各自独立，不合并。
+    found.sort_by_key(|item| std::cmp::Reverse(item.1.saved_at));
+    let mut seen_paths: Vec<String> = Vec::new();
+    found
+        .into_iter()
+        .filter(|(_, meta, _)| match &meta.path {
+            Some(path) => {
+                if seen_paths.contains(path) {
+                    false
+                } else {
+                    seen_paths.push(path.clone());
+                    true
+                }
+            }
+            None => true,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -328,6 +403,37 @@ mod tests {
         // 正常保存会自清理：副本存在就等于「上次没保存」
         discard_in(&dir, "main", Some(&doc));
         assert!(load_in(&dir, "main", Some(&doc)).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 多标签恢复：窗口下 1 号与后续标签的副本都能被扫到，其它窗口的不混进来。
+    #[test]
+    fn pending_for_window_collects_every_tab_of_that_window() {
+        let dir = std::env::temp_dir().join(format!("mdview-backup-tabs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let doc = dir.join("稿.md");
+        std::fs::write(&doc, "磁盘内容").unwrap();
+
+        save_in(&dir, "main", Some(&doc), "主标签草稿").unwrap();
+        save_in(&dir, "main--2", None, "第二标签草稿").unwrap();
+        save_in(&dir, "main--3", None, "第三标签草稿").unwrap();
+        save_in(&dir, "doc-1--2", None, "别的窗口").unwrap();
+
+        let found = pending_for_window_in(&dir, "main");
+        let texts: Vec<&str> = found.iter().map(|(_, _, text)| text.as_str()).collect();
+        assert_eq!(found.len(), 3, "{texts:?}");
+        assert!(texts.contains(&"主标签草稿"));
+        assert!(texts.contains(&"第二标签草稿"));
+        assert!(texts.contains(&"第三标签草稿"));
+        assert!(!texts.contains(&"别的窗口"), "doc-1--2 不属于 main 窗口");
+        // 窗口名不能按前缀粗匹配：main 不能把 main--x 之外的东西吞掉
+        assert!(!key_belongs_to_window("main-x", "main"));
+        assert!(!key_belongs_to_window("main--x", "main"));
+        assert!(key_belongs_to_window("main--12", "main"));
+        assert!(key_belongs_to_window("doc-1--2", "doc-1"));
+        assert!(!key_belongs_to_window("doc-12--2", "doc-1"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

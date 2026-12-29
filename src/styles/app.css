@@ -94,6 +94,8 @@
      浮动侧栏、胶囊状态栏），而不是在各个规则里逐条覆盖。
      默认值全部等于改造前的数值，macOS 皮肤因此零变化。 */
   --chrome-h: 30px;      /* 自绘标题栏高度 */
+  --tabbar-h: 34px;      /* 多标签时标签栏高度 */
+  --tabs-h: 0px;         /* 当前实际占用的标签栏高度：单标签为 0，保持原几何 */
   --outline-w: 232px;    /* 大纲侧栏宽度 */
   --canvas-gap: 0px;     /* 侧栏/正文与窗口边缘的留白（浮动卡片用） */
   --bar-h: 29px;         /* 状态栏高度，自绘滚动条与源码视图按它让位 */
@@ -205,10 +207,12 @@ html.native-titlebar .tb-title {
   color: var(--text); opacity: .9;
 }
 /* 网页内容从标题条下方开始，避免被盖住 */
-html.native-titlebar #files { top: 28px; }
-html.native-titlebar #outline { top: calc(28px + var(--files-h) + var(--files-gap)); }
-html.native-titlebar #doc { padding-top: calc(56px + 28px); }
-html.native-titlebar #source { top: 28px; }
+html.native-titlebar #files { top: calc(28px + var(--tabs-h)); }
+html.native-titlebar #outline {
+  top: calc(28px + var(--tabs-h) + var(--files-h) + var(--files-gap));
+}
+html.native-titlebar #doc { padding-top: calc(56px + 28px + var(--tabs-h)); }
+html.native-titlebar #source { top: calc(28px + var(--tabs-h)); }
 .tb-left, .tb-center, .tb-right { display: flex; align-items: center; height: 100%; }
 .tb-left { min-width: 0; }
 .tb-logo {
@@ -316,12 +320,66 @@ html.custom-titlebar #tb-menu-popup {
   border-radius: 6px; box-shadow: var(--shadow-menu);
 }
 
-/* 有自绘标题栏时，正文与侧栏都从它下面开始 */
-html.custom-titlebar #files { top: calc(var(--chrome-h) + var(--canvas-gap)); }
-html.custom-titlebar #outline {
-  top: calc(var(--chrome-h) + var(--canvas-gap) + var(--files-h) + var(--files-gap));
+/* ---- 标签栏 ---------------------------------------------------------
+   只在多标签（html.has-tabs）时出现；单标签时 --tabs-h 为 0，所有
+   顶部偏移与原单文档布局逐像素一致。放在标题栏正下方，z-index 低于
+   标题栏与菜单弹层，高于正文与侧栏。 */
+html.has-tabs { --tabs-h: var(--tabbar-h); }
+#tabbar {
+  display: none; position: fixed; z-index: 29;
+  left: 0; right: 0; height: var(--tabbar-h);
+  align-items: stretch; padding: 0 6px;
+  background: var(--chrome); color: var(--text);
+  border-bottom: 1px solid var(--hairline);
+  font-family: var(--font-ui); font-size: 12.5px;
+  -webkit-user-select: none; user-select: none;
 }
-html.custom-titlebar #doc { padding-top: calc(var(--chrome-h) + var(--canvas-gap) + 56px); }
+html.has-tabs #tabbar { display: flex; }
+html.custom-titlebar #tabbar { top: var(--chrome-h); }
+html.native-titlebar #tabbar { top: 28px; }
+#tabbar .tab {
+  position: relative; display: flex; align-items: center; gap: 6px;
+  min-width: 0; max-width: 200px; height: 100%; padding: 0 8px 0 12px;
+  border-right: 1px solid var(--hairline);
+  color: var(--text2); cursor: default; flex: 0 1 auto;
+}
+#tabbar .tab:hover { background: var(--hover); color: var(--text); }
+#tabbar .tab.active { background: var(--bg); color: var(--text); }
+#tabbar .tab.active::before {
+  content: ""; position: absolute; left: 0; right: 0; bottom: 0;
+  height: 2px; background: var(--accent);
+}
+#tabbar .tab-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#tabbar .tab-dot {
+  flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent);
+}
+#tabbar .tab-close {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px; padding: 0; border: 0; border-radius: 4px;
+  background: transparent; color: var(--text3); cursor: pointer; opacity: 0;
+}
+#tabbar .tab:hover .tab-close,
+#tabbar .tab.active .tab-close,
+#tabbar .tab-close:focus-visible { opacity: 1; }
+#tabbar .tab-close:hover { background: var(--hover); color: var(--text); }
+#tabbar .tab-new {
+  flex: none; align-self: center; display: inline-flex; align-items: center;
+  justify-content: center; width: 26px; height: 26px; margin-left: 4px; padding: 0;
+  border: 0; border-radius: 5px; background: transparent; color: var(--text2);
+  cursor: default;
+}
+#tabbar .tab-new:hover { background: var(--hover); color: var(--text); }
+
+/* 有自绘标题栏时，正文与侧栏都从它下面开始 */
+html.custom-titlebar #files {
+  top: calc(var(--chrome-h) + var(--canvas-gap) + var(--tabs-h));
+}
+html.custom-titlebar #outline {
+  top: calc(var(--chrome-h) + var(--canvas-gap) + var(--tabs-h) + var(--files-h) + var(--files-gap));
+}
+html.custom-titlebar #doc {
+  padding-top: calc(var(--chrome-h) + var(--canvas-gap) + var(--tabs-h) + 56px);
+}
 
 /* 自绘滚动条：原生滚动条属于窗口视口，会纵跨标题栏和状态栏。
    正文（#vscroll）与大纲（#outline-scroll）各一套纵向，源码视图另有一套
@@ -334,7 +392,7 @@ html.custom-titlebar body::-webkit-scrollbar { width: 0; height: 0; display: non
 .tb-vscroll, .tb-hscroll { display: none; }
 html.custom-titlebar .tb-vscroll {
   display: block; position: fixed; z-index: 25; width: 12px;
-  top: calc(var(--chrome-h) + var(--canvas-gap));
+  top: calc(var(--chrome-h) + var(--canvas-gap) + var(--tabs-h));
   bottom: calc(var(--bar-h) + var(--bar-gap));
 }
 html.custom-titlebar .tb-hscroll {
@@ -492,7 +550,7 @@ html.custom-titlebar #outline::-webkit-scrollbar { width: 0; height: 0; display:
   caret-color: var(--caret);
 }
 html.custom-titlebar #source {
-  top: calc(var(--chrome-h) + var(--canvas-gap));
+  top: calc(var(--chrome-h) + var(--canvas-gap) + var(--tabs-h));
   padding-top: 56px;
 }
 /* 原生横纵条全部让位给自绘条：原生横条只会从 textarea 左边缘（屏幕中间）
@@ -524,7 +582,8 @@ html[data-view="reading"] #bar { display: none !important; }
 html[data-view="reading"] #doc {
   cursor: default; user-select: text;
   /* 阅读视图比编辑态略窄略大：少 60px 行宽、加 1px 字号 */
-  max-width: calc(var(--doc-width) - 60px); padding-top: 72px;
+  max-width: calc(var(--doc-width) - 60px);
+  padding-top: calc(72px + var(--tabs-h));
   font-size: calc(var(--doc-font-size) + 1px); line-height: 1.95;
 }
 #doc .blk { position: relative; margin: 0 0 1.1em; white-space: pre-wrap; }
@@ -754,7 +813,7 @@ html[data-drop="1"] body::after {
    右侧是命中计数、上/下一个、更多与关闭。输入框自己收键盘，editor.ts 的
    window 监听器会对整条查找栏让路。 */
 #findbar {
-  position: fixed; top: 42px; right: 28px; z-index: 22;
+  position: fixed; top: calc(42px + var(--tabs-h)); right: 28px; z-index: 22;
   width: 372px; padding: 6px; display: flex; flex-direction: column; gap: 4px;
   background: var(--control); border: 1px solid var(--tile-border);
   border-radius: 8px; box-shadow: var(--shadow-menu);

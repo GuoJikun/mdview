@@ -43,6 +43,8 @@ vi.mock('@tauri-apps/api/core', () => ({
       h.dispatchCalls.push(args.message as Record<string, unknown>);
     }
     if (cmd === 'open_url' && args?.url) h.openUrls.push(args.url);
+    if (cmd === 'list_docs') return [{ doc_id: 1, snapshot: h.snapshot }];
+    if (cmd === 'backup_recovery') return [];
     return cmd === 'snapshot' ? h.snapshot : {};
   }),
 }));
@@ -107,7 +109,8 @@ it('editor.ts 能在浏览器模式里启动并投影出 DOM', async () => {
   expect(
     h.calls.filter(
       (c) => ![
-        'snapshot', 'ready', 'recent_files', 'dispatch', 'backup_recovery', 'close_guard_ready',
+        'list_docs', 'snapshot', 'ready', 'recent_files', 'dispatch', 'backup_recovery',
+        'close_guard_ready',
       ].includes(c),
     ),
   ).toEqual([]);

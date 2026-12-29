@@ -24,32 +24,32 @@ vi.mock('@tauri-apps/api/core', () => ({
         needs_path: false,
       };
     }
-    if (cmd === 'snapshot') {
-      return {
-        revision: 1,
-        path: null,
-        dirty: false,
-        stops: 3,
-        words: 2,
-        blocks: [{
-          id: 0,
-          base: 0,
-          end: 2,
-          html: '<section class="blk" data-bb="0" data-be="2">'
-            + '<span data-b="0" data-a="1" data-byte="0">正</span>'
-            + '<span data-b="1" data-a="1" data-byte="3">文</span>'
-            + '<span class="eob" data-b="2" data-byte="6"></span>'
-            + '</section>',
-        }],
-        caret: { stop: 0, char_offset: 0, block: 0, visual: 0 },
-        selection: null,
-        outline: [],
-        source: h.source,
-        encoding: 'utf-8',
-      };
-    }
+    const snapshot = () => ({
+      revision: 1,
+      path: null,
+      dirty: false,
+      stops: 3,
+      words: 2,
+      blocks: [{
+        id: 0,
+        base: 0,
+        end: 2,
+        html: '<section class="blk" data-bb="0" data-be="2">'
+          + '<span data-b="0" data-a="1" data-byte="0">正</span>'
+          + '<span data-b="1" data-a="1" data-byte="3">文</span>'
+          + '<span class="eob" data-b="2" data-byte="6"></span>'
+          + '</section>',
+      }],
+      caret: { stop: 0, char_offset: 0, block: 0, visual: 0 },
+      selection: null,
+      outline: [],
+      source: h.source,
+      encoding: 'utf-8',
+    });
+    if (cmd === 'list_docs') return [{ doc_id: 1, snapshot: snapshot() }];
+    if (cmd === 'snapshot') return snapshot();
     if (cmd === 'recent_files') return [];
-    if (cmd === 'backup_recovery') return null;
+    if (cmd === 'backup_recovery') return [];
     if (cmd === 'ready') return 1;
     return null;
   }),

@@ -339,6 +339,10 @@ pub struct Session {
 impl Session {
     pub fn open(path: Option<PathBuf>) -> Result<Self, String> {
         let files = StdFileStore::new();
+        // 统一存绝对路径（不 canonicalize：Windows 上会带 \\?\ 前缀并解开符号
+        // 链接）：命令行传进来的相对路径、侧栏 / 对话框给的绝对路径才会指向
+        // 同一份文件，标签去重与侧栏高亮都靠它对得上。
+        let path = path.map(|p| std::path::absolute(&p).unwrap_or(p));
         let content = match &path {
             Some(path) => files
                 .load(path)
@@ -367,6 +371,7 @@ impl Session {
     ///
     /// 走和启动同一条构造路径：解析、指纹、光标归零、脏标记清零都一致。
     /// 调用方负责在 `dirty` 时先问过用户——这里不做确认，内核不认识对话框。
+    #[cfg(test)]
     pub fn new_file(&self) -> Snapshot {
         self.replace_document("", None);
         self.snapshot()
@@ -539,6 +544,16 @@ impl Session {
     pub fn backup_payload(&self) -> (String, Option<PathBuf>, bool) {
         let app = self.state.lock().expect("状态锁中毒");
         (app.document.text(), app.path.clone(), app.dirty)
+    }
+
+    /// 直接从崩溃副本构造一份独立会话（多标签恢复时用）。
+    ///
+    /// 主窗口那份走 `restore` 替换现有文档即可；其它标签的副本在启动时
+    /// 还没有会话，需要新建一个并照样标脏、记回原文件编码。
+    pub fn restored(content: &str, path: Option<PathBuf>) -> Self {
+        let session = Self::with_store("", None, StdFileStore::new());
+        session.restore(content, path);
+        session
     }
 
     /// 用崩溃副本替换当前文档。

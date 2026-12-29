@@ -26,6 +26,9 @@ import type {
   CaretDto,
   CaretPos,
   Check,
+  CloseTabResult,
+  DocSnapshot,
+  ExternalChange,
   OutlineDto,
   PatchDto,
   Point,
@@ -33,6 +36,16 @@ import type {
   Snapshot,
   Wire,
 } from './ipc';
+import {
+  cycleTab,
+  findTabByPath,
+  neighborAfterClose,
+  patchTab,
+  removeTab as removeTabMeta,
+  samePath,
+  upsertTab,
+  type TabMeta,
+} from '../tabs';
 import {
   activeIndex as outlineActiveIndex,
   scrollToAnchor as outlineScrollToAnchor,
@@ -89,6 +102,14 @@ let maxStop = -1;                                   // 最大停靠点序号，�
 let caret: CaretDto | null = null;                  // 最近一次内核回报的光标
 let pendingStop: number | null = null;              // 已发出、尚未回包的垂直移动落点
 let meta: Meta = { revision: 0, dirty: false, path: null, stops: 0, words: 0, encoding: 'utf-8' };
+/** 窗口里打开的标签（顺序与后端一致）。 */
+let tabs: TabMeta[] = [];
+/** 当前活动标签的 doc_id；所有文档级 IPC 都带它。 */
+let activeDocId = 0;
+/** 各标签的滚动位置：切走时记下，切回来恢复，不把文档 B 的滚动带进 A。 */
+const scrollMemory = new Map<number, { doc: number; source: number }>();
+/** 每个标签已经推给内核的缩进宽度；偏好改了要重新推。 */
+const pushedIndent = new Map<number, number>();
 /** 下一次保存是自动保存：成功时不弹「已保存」（见 applyReply）。 */
 let quietSave = false;
 // 当前视图模式。它不只画菜单圆点，还真正驱动 <html data-view> 切 DOM：
@@ -292,7 +313,10 @@ function hydrateImages() {
       else fail();
       return;
     }
-    invoke<string | null>('load_image', { url })
+    // 带上发起时的活动标签：图片加载是异步的，切了标签之后旧节点会被断开，
+    // 但请求仍应读旧文档目录下的图片，而不是新标签的目录。
+    const docId = activeDocId;
+    invoke<string | null>('load_image', { docId, url })
       .then((dataUrl) => {
         if (!holder.isConnected) return;
         if (!dataUrl) fail();
@@ -1144,6 +1168,44 @@ function inTable() {
   return !!(el && el.closest('.md-table'));
 }
 
+/** 当前活动标签；理论上恒存在。 */
+function activeTab(): TabMeta | null {
+  return tabs.find((tab) => tab.id === activeDocId) ?? null;
+}
+
+/** 把当前文档的路径与脏标记写回活动标签。 */
+function syncActiveTab(): void {
+  const tab = activeTab();
+  if (!tab) return;
+  tab.path = meta.path;
+  tab.dirty = !!meta.dirty;
+}
+
+/** 活动标签是否是一个空白未命名文档（用来避免打开文件后留下一个空标签）。 */
+function activePristine(): boolean {
+  return meta.path === null && !meta.dirty && sourceText.trim() === '';
+}
+
+/** 给某个标签推缩进宽度（新标签 / 偏好变化 / 切到旧标签时补上）。 */
+function syncIndent(docId: number): void {
+  const width = mdviewPrefs.prefs.indent;
+  if (pushedIndent.get(docId) === width) return;
+  pushedIndent.set(docId, width);
+  enqueue({ kind: 'setIndentWidth', width }, docId);
+}
+
+/** 后台保存 / 非活动标签的回复：只更新标签栏的元数据，不碰当前 DOM。 */
+function applyInactiveReply(docId: number, reply: Reply) {
+  const patch: Partial<Pick<TabMeta, 'path' | 'dirty'>> = {};
+  if (reply.path) patch.path = reply.path;
+  if (typeof reply.dirty === 'boolean') patch.dirty = reply.dirty;
+  if (Object.keys(patch).length) tabs = patchTab(tabs, docId, patch);
+  if (reply.conflict) toast(zh.toast.externalModifiedSaveRejected);
+  else if (reply.error) toast(reply.error);
+  if (reply.saved) invoke('write_backup', { docId }).catch(() => {});
+  pushShellState();
+}
+
 function renderStatus() {
   // 状态栏内容由 Vue 渲染（见 StatusBar.vue），这里只负责标题栏 IPC 去重与状态快照。
   // 标题栏只在文件名或脏标记变化时才走一次 IPC，别在每次输入后都设
@@ -1152,6 +1214,7 @@ function renderStatus() {
     lastTitleKey = titleKey;
     window.__mdviewSetTitle(meta.path, meta.dirty);
   }
+  syncActiveTab();
   pushShellState();
   refreshEmptyState();
 }
@@ -1198,10 +1261,19 @@ function refreshEmptyRecent() {
  * 只传显示用的数字/字符串与大纲数组，不传文档内容、不传 DOM 节点。
  */
 function pushShellState() {
+  syncActiveTab();
+  // 单标签时不显示标签栏（保持原几何逐像素不变）；两个以上才露出
+  document.documentElement.classList.toggle('has-tabs', tabs.length > 1);
   const bridge = window.__mdviewBridge;
   if (!bridge) return;
   bridge.set({
     path: meta.path,
+    tabs: tabs.map((tab) => ({
+      id: tab.id,
+      path: tab.path,
+      dirty: tab.dirty,
+      active: tab.id === activeDocId,
+    })),
     dirty: !!meta.dirty,
     blocks: docEl.children.length,
     words: meta.words,
@@ -1262,15 +1334,139 @@ function refreshRecent(): Promise<void> {
     .catch(() => {});
 }
 
-/** 按路径打开。最近列表、拖放、二次启动三条入口共用同一条队列。 */
+/** 切到某个标签：在队列里取快照并重绘。调用方必须确保当前源码已 flush。 */
+async function switchToDocInline(
+  docId: number,
+  prefetched?: Snapshot,
+  resetScroll = false,
+): Promise<void> {
+  if (docId === activeDocId && !prefetched) return;
+  const previous = activeDocId;
+  if (previous && previous !== docId && tabs.some((tab) => tab.id === previous)) {
+    scrollMemory.set(previous, { doc: window.scrollY, source: sourceEl.scrollTop });
+  }
+  const switching = docId !== previous;
+  // 先改活动 id：等待 snapshot 回包期间用户若继续输入，新按键会排到
+  // 切标签之后、带着新标签的 docId，不会误写进旧文档。
+  activeDocId = docId;
+  try {
+    const snap = prefetched ?? await invoke<Snapshot>('snapshot', { docId });
+    applySnapshot(snap);
+    if (switching) {
+      const saved = resetScroll ? undefined : scrollMemory.get(docId);
+      if (saved) {
+        window.scrollTo(0, saved.doc);
+        sourceEl.scrollTop = saved.source;
+      } else {
+        window.scrollTo(0, 0);
+        sourceEl.scrollTop = 0;
+      }
+    }
+    focusActiveEditor();
+    syncIndent(docId);
+    if (window.__mdviewRefreshScrollbar) window.__mdviewRefreshScrollbar();
+    pushShellState();
+  } catch (err) {
+    activeDocId = previous;
+    throw err;
+  }
+}
+
+/**
+ * 接收「新建 / 打开 / 恢复」返回的新标签：加进标签栏并切过去。
+ *
+ * `prunePristine` 时，如果切走的是一个空白未命名文档，会顺手把它关掉——
+ * 从空状态打开文件不该在身后留下一个空的「未命名」标签。
+ */
+async function receiveOpenedDoc(opened: DocSnapshot, prunePristine: boolean): Promise<void> {
+  const previousId = activeDocId;
+  const previousTab = activeTab();
+  const wasPristine = !!previousTab && previousId !== opened.doc_id && activePristine();
+  tabs = upsertTab(tabs, {
+    id: opened.doc_id,
+    path: opened.snapshot.path,
+    dirty: opened.snapshot.dirty,
+  });
+  if (opened.doc_id === previousId) {
+    applySnapshot(opened.snapshot);
+    focusActiveEditor();
+    pushShellState();
+  } else {
+    await switchToDocInline(opened.doc_id, opened.snapshot, true);
+  }
+  if (prunePristine && wasPristine && previousTab) {
+    tabs = removeTabMeta(tabs, previousTab.id);
+    scrollMemory.delete(previousTab.id);
+    pushedIndent.delete(previousTab.id);
+    await invoke('close_tab', { docId: previousTab.id }).catch(() => {});
+    pushShellState();
+  }
+}
+
+/** 点击标签 / 键盘切换：先同步源码，再入队切快照。 */
+function activateTab(docId: number) {
+  if (docId === activeDocId) return;
+  if (!tabs.some((tab) => tab.id === docId)) return;
+  flushSource();
+  closeLinkEditor();
+  queue = queue.then(() => switchToDocInline(docId)).catch((err) => {
+    console.error(err);
+    toast(zh.toast.tabSwitchFailed(err));
+  });
+}
+
+/** 关标签：未保存确认由后端弹；关掉的是活动标签就切到邻居。 */
+function closeTab(docId: number = activeDocId) {
+  if (!tabs.some((tab) => tab.id === docId)) return;
+  flushSource();
+  closeLinkEditor();
+  queue = queue.then(async () => {
+    const result = await invoke<CloseTabResult>('close_tab', { docId });
+    if (!result.closed) return;
+    scrollMemory.delete(docId);
+    pushedIndent.delete(docId);
+    if (result.replacement) {
+      // 关的是最后一个标签：后端补了一份未命名文档，标签栏直接换过去
+      const rep = result.replacement;
+      tabs = [{ id: rep.doc_id, path: rep.snapshot.path, dirty: rep.snapshot.dirty }];
+      activeDocId = rep.doc_id;
+      adoptSnapshot(rep.snapshot);
+      syncIndent(rep.doc_id);
+      pushShellState();
+      return;
+    }
+    const wasActive = docId === activeDocId;
+    const next = neighborAfterClose(tabs, docId);
+    tabs = removeTabMeta(tabs, docId);
+    if (wasActive && next !== null) {
+      await switchToDocInline(next);
+    } else {
+      pushShellState();
+      focusActiveEditor();
+    }
+  }).catch((err) => toast(zh.toast.tabCloseFailed(err)));
+}
+
+/** 循环切换标签（Ctrl+Tab / Ctrl+Shift+Tab）。 */
+function activateRelativeTab(delta: number) {
+  const next = cycleTab(tabs, activeDocId, delta);
+  if (next !== null) activateTab(next);
+}
+
+/** 按路径打开。最近列表、拖放、侧栏、二次启动共用同一条队列。 */
 function openPath(path: string) {
   // 先把 textarea 里尚在去抖窗口内的编辑入队，宿主才能看到正确的 dirty；
   // 否则旧源码既可能无提示丢失，也可能在新文档打开后才写进新会话。
   flushSource();
   queue = queue.then(async () => {
-    const snap = await invoke<Snapshot | null>('open_file', { path });
-    if (!snap) return;
-    adoptSnapshot(snap);
+    const existing = findTabByPath(tabs, path);
+    if (existing) {
+      await switchToDocInline(existing.id);
+      return;
+    }
+    const opened = await invoke<DocSnapshot | null>('open_file', { path });
+    if (!opened) return;
+    await receiveOpenedDoc(opened, true);
     toast(zh.toast.fileOpened);
     refreshRecent();
   }).catch((err) => toast(zh.toast.fileOpenFailed(err)));
@@ -1297,11 +1493,15 @@ function requestSavePath() {
   // 随后的 saveTo 会排在 replaceSource 之后，写到磁盘的一定是最新源码。
   flushSource();
   saveDialogOpen = true;
+  const docId = activeDocId;
   const suggested = meta.path ? baseName(meta.path) : zh.editor.untitledFileName;
   invoke<string | null>('pick_save_path', { suggested })
     .then((path) => {
       // 取消：内核那边什么都没动（dirty 还在、路径还是空），不用收尾
-      if (path) send({ kind: 'saveTo', path });
+      if (!path) return;
+      lines.reset();
+      pendingStop = null;
+      enqueue({ kind: 'saveTo', path }, docId);
     })
     .catch((err) => toast(zh.toast.saveDialogFailed(err)))
     .finally(() => {
@@ -1324,10 +1524,11 @@ const INSERT_ACTIONS = new Set([
  * 文件，前端也不该知道文档存在哪个目录。
  */
 function insertImageFromPicker() {
+  const docId = activeDocId;
   queue = queue.then(async () => {
-    const src = await invoke<string | null>('pick_image');
+    const src = await invoke<string | null>('pick_image', { docId });
     if (!src) return;
-    await dispatchOne({ kind: 'insertImage', src });
+    await dispatchOne({ kind: 'insertImage', src }, docId);
     // 文档未保存时宿主退回绝对路径：能显示，但换机器 / 挪目录就断，必须说一声
     if (/^([a-zA-Z]:[\\/]|\/)/.test(src)) toast(zh.toast.imageAbsolutePath);
   }).catch((err) => toast(zh.toast.imageInsertFailed(err)));
@@ -1345,10 +1546,11 @@ let exporting = false;
 async function exportHtml() {
   if (exporting) return;
   exporting = true;
+  const docId = activeDocId;
   try {
     flushSource();
     await queue;
-    const path = await invoke<string | null>('export_html');
+    const path = await invoke<string | null>('export_html', { docId });
     if (path) toast(zh.toast.exported(baseName(path)));
   } catch (err) {
     toast(zh.toast.exportFailed(err));
@@ -1405,29 +1607,44 @@ function runAction(action: string) {
       .catch((err) => toast(zh.toast.recentClearFailed(err)));
     return;
   }
+  // 标签栏点击：动作名带目标标签的 doc_id。
+  if (action.startsWith('tab-select:')) {
+    activateTab(Number(action.slice('tab-select:'.length)));
+    return;
+  }
+  if (action.startsWith('tab-close:')) {
+    closeTab(Number(action.slice('tab-close:'.length)));
+    return;
+  }
   switch (action) {
     case 'new-window':
       // 宿主负责开窗、建独立会话；本窗口不换文档，也不抢新窗口的焦点
       invoke('new_window').catch((err) => toast(zh.toast.windowOpenFailed(err)));
       return;
     case 'new-file':
-      // 先同步源码，内核才能在有未保存改动时先问一句；取消返回 null 则什么都不做。
+    case 'new-tab':
+      // 新建开一个新标签，不顶掉当前文档；若当前就是一个空白未命名文档，
+      // 重复按 Ctrl+N 不再叠出第二个一样的空标签。
       flushSource();
       queue = queue.then(async () => {
-        const snap = await invoke<Snapshot | null>('new_file');
-        if (!snap) return;
-        adoptSnapshot(snap);
+        if (activePristine()) {
+          focusActiveEditor();
+          return;
+        }
+        const opened = await invoke<DocSnapshot | null>('new_file');
+        if (!opened) return;
+        await receiveOpenedDoc(opened, false);
         toast(zh.toast.docCreated);
       }).catch((err) => toast(zh.toast.createFailed(err)));
       break;
     case 'open-file':
       // 先 flush 再等在途 dispatch 回包，否则旧 revision 的 reply 会盖掉刚打开的文档。
-      // 对话框与「未保存改动」确认都由 Rust 侧弹；用户取消返回 null，什么都不动。
+      // 打开放进新标签；同一路径已经开着时后端会返回旧标签，前端切过去。
       flushSource();
       queue = queue.then(async () => {
-        const snap = await invoke<Snapshot | null>('open_file');
-        if (!snap) return;
-        adoptSnapshot(snap);
+        const opened = await invoke<DocSnapshot | null>('open_file');
+        if (!opened) return;
+        await receiveOpenedDoc(opened, true);
         toast(zh.toast.fileOpened);
         refreshRecent();
       }).catch((err) => toast(zh.toast.fileOpenFailed(err)));
@@ -1436,17 +1653,33 @@ function runAction(action: string) {
       // 工作区是纯视图状态，不碰内核：换目录不影响当前文档，也不需要脏检查。
       void mdviewFiles.openWorkspace();
       return;
-    case 'reload-file':
+    case 'reload-file': {
       // 同一条队列：先同步源码，再让在途 dispatch 回包落地，最后重新读盘。
       // 用户取消确认时返回 null（静默）；未命名文档由 Rust 直接报错。
+      const docId = activeDocId;
       flushSource();
       queue = queue.then(async () => {
-        const snap = await invoke<Snapshot | null>('reload_file');
+        const snap = await invoke<Snapshot | null>('reload_file', { docId });
         if (!snap) return;
-        adoptSnapshot(snap);
-        toast(zh.toast.reloaded);
+        if (docId === activeDocId) {
+          adoptSnapshot(snap);
+          toast(zh.toast.reloaded);
+        } else {
+          tabs = patchTab(tabs, docId, { path: snap.path, dirty: snap.dirty });
+          pushShellState();
+        }
       }).catch((err) => toast(zh.toast.reloadFailed(err)));
       break;
+    }
+    case 'close-tab':
+      closeTab(activeDocId);
+      return;
+    case 'next-tab':
+      activateRelativeTab(1);
+      return;
+    case 'prev-tab':
+      activateRelativeTab(-1);
+      return;
     case 'undo': send({ kind: 'undo' }); break;
     case 'redo': send({ kind: 'redo' }); break;
     // 行内格式：内核自己判定「包一层 / 摘一层 / 插占位」
@@ -1548,6 +1781,8 @@ window.__mdviewRelayout = () => {
   lines.reset();
   if (caret) applyCaret(caret, true, true);
   refreshOutlineAnchors();
+  // Tab 缩进宽度也可能在偏好里刚改过：记着每个标签已推过的值，变化时补推
+  for (const tab of tabs) syncIndent(tab.id);
   window.__mdviewRefreshScrollbar?.();
 };
 
@@ -1557,8 +1792,8 @@ window.__mdviewRelayout = () => {
 let queue: Promise<void> = Promise.resolve();
 
 /** 只入队，不动状态。上下移动专用，否则期望列每步都被清掉。 */
-function enqueue(message: Wire) {
-  queue = queue.then(() => dispatchOne(message)).catch((err) => {
+function enqueue(message: Wire, docId: number = activeDocId) {
+  queue = queue.then(() => dispatchOne(message, docId)).catch((err) => {
     console.error(err);
     toast(zh.toast.kernelError(err));
   });
@@ -1591,9 +1826,12 @@ function moveVertical(dir: number, extend: boolean) {
   enqueue({ kind: 'setCaret', stop: target, extend });
 }
 
-async function dispatchOne(message: Wire) {
-  const reply = await invoke<Reply>('dispatch', { message });
-  applyReply(reply);
+async function dispatchOne(message: Wire, docId: number = activeDocId) {
+  const reply = await invoke<Reply>('dispatch', { docId, message });
+  // 后台保存等操作可能在回包前用户已切走：回包只能更新它自己那个标签的
+  // 元数据，绝不能套到当前 DOM 上。
+  if (docId === activeDocId) applyReply(reply);
+  else applyInactiveReply(docId, reply);
 }
 
 function applyReply(reply: Reply) {
@@ -1639,7 +1877,7 @@ function applyReply(reply: Reply) {
     refreshRecent();
     // 落盘之后副本就没用了：让宿主把它删掉（它只在「没保存」时有意义）。
     // 定时器那条路径只在 dirty 时才发，所以这里必须单独清一次。
-    invoke('write_backup').catch(() => {});
+    invoke('write_backup', { docId: activeDocId }).catch(() => {});
   } else if (quietSave) {
     // 没保存成功（冲突 / 写盘失败）：别让标志留到下一次手动保存去吞掉提示
     quietSave = false;
@@ -1706,6 +1944,7 @@ function adoptSnapshot(snap: Snapshot) {
   applySnapshot(snap);
   window.scrollTo(0, 0);
   sourceEl.scrollTop = 0;  // 源码视图自滚，换文档也要回到顶部
+  scrollMemory.delete(activeDocId);
   if (window.__mdviewRefreshScrollbar) window.__mdviewRefreshScrollbar();
   focusActiveEditor();
 }
@@ -1746,7 +1985,18 @@ async function boot() {
   mdviewTheme.init();
   // 排版偏好同理：字号与行宽决定首帧的折行，晚一步设置会看到文字跳一下。
   const prefs = mdviewPrefs.init();
-  applySnapshot(await invoke<Snapshot>('snapshot'));
+  // 先把窗口里的标签全拉回来（正常启动只有 1 号标签；页面刷新时可能已有多个）。
+  const docs = await invoke<DocSnapshot[]>('list_docs');
+  if (Array.isArray(docs) && docs.length) {
+    tabs = docs.map((doc) => ({
+      id: doc.doc_id,
+      path: doc.snapshot.path,
+      dirty: doc.snapshot.dirty,
+    }));
+    activeDocId = tabs[0].id;
+    applySnapshot(docs[0].snapshot);
+    pushedIndent.set(activeDocId, prefs.indent);
+  }
   // 缩进宽度是内核的排版参数，不在文档里——启动时推一次。
   send({ kind: 'setIndentWidth', width: prefs.indent });
   // 启动视图：内核默认是所见即所得，偏好不同就同步过去（切视图要连内核一起切，
@@ -1786,7 +2036,15 @@ async function boot() {
     } catch {
       // Tauri 之外预览时没有这条通道；保持浏览器预览可用。
     }
-    listen('external-change', () => {
+    listen<ExternalChange | string>('external-change', (event) => {
+      const payload = event.payload;
+      if (payload && typeof payload === 'object' && typeof payload.docId === 'number') {
+        const tab = tabs.find((item) => item.id === payload.docId);
+        if (tab?.path) {
+          toast(zh.toast.externalModifiedFile(baseName(tab.path)));
+          return;
+        }
+      }
       toast(zh.toast.externalModified);
     }).catch(() => {});
     // macOS 原生菜单栏点选后，Rust 侧把动作名 emit 过来。
@@ -1818,29 +2076,65 @@ async function boot() {
     }).catch(() => {});
   }
 
-  // 崩溃副本与自动保存：脏文档每 5 秒问一次。
+  // 崩溃副本与自动保存：脏标签每 5 秒问一次（多标签：逐个标签各自兜底）。
   // 正文真值由 Rust 侧从内核读（前端那份可能落后一帧），这里只负责「到点问一句」。
   window.setInterval(() => {
-    if (!meta.dirty) return;
-    // 自动保存（默认关）：写回原文件、不弹提示。未命名文档没有原文件可写，
-    // 继续走崩溃副本——那也是它唯一的兜底。
-    if (mdviewPrefs.prefs.autoSave && meta.path) {
-      quietSave = true;
-      send({ kind: 'save' });
-      return;
+    for (const tab of [...tabs]) {
+      if (!tab.dirty) continue;
+      // 自动保存（默认关）：写回原文件、不弹提示。未命名文档没有原文件可写，
+      // 继续走崩溃副本——那也是它唯一的兜底。
+      if (mdviewPrefs.prefs.autoSave && tab.path) {
+        if (tab.id === activeDocId) {
+          quietSave = true;
+          send({ kind: 'save' });
+        } else {
+          // 后台标签的静默保存：走同一条队列，回包只更新那个标签本身。
+          queue = queue.then(async () => {
+            const reply = await invoke<Reply>('dispatch', {
+              docId: tab.id,
+              message: { kind: 'save' },
+            });
+            if (tab.id === activeDocId) applyReply(reply);
+            else applyInactiveReply(tab.id, reply);
+          }).catch((err) => console.error(err));
+        }
+        continue;
+      }
+      invoke('write_backup', { docId: tab.id }).catch(() => {});
     }
-    invoke('write_backup').catch(() => {});
   }, 5000);
 
-  // 上次退出时是不是还有没保存的内容。宿主会弹原生确认框，选恢复就整篇换掉；
-  // 必须在首帧渲染之后——它会整体替换内核状态并触发全量重绘。
-  invoke<Snapshot | null>('backup_recovery')
-    .then((snap) => {
-      // 没有副本时宿主返回 null；这里再挡一道「不像快照的东西」，
-      // 别因为一条空对象把刚渲染好的文档整篇换掉。
-      if (!snap || typeof snap.revision !== 'number') return;
-      applySnapshot(snap);
-      toast(zh.toast.recovered);
+  // 上次退出时是不是还有没保存的内容。宿主会逐个弹原生确认框；恢复出来的
+  // 每份副本在后端占一个新标签，这里把标签加进标签栏并切到第一个恢复的。
+  invoke<DocSnapshot[]>('backup_recovery')
+    .then((restored) => {
+      if (!Array.isArray(restored) || !restored.length) return;
+      queue = queue.then(async () => {
+        const restoredIds = new Set(restored.map((item) => item.doc_id));
+        for (const item of restored) {
+          tabs = upsertTab(tabs, {
+            id: item.doc_id,
+            path: item.snapshot.path,
+            dirty: item.snapshot.dirty,
+          });
+        }
+        // 启动窗口里尚未动过的空白未命名文档（或与恢复件同路径的干净初始
+        // 标签）让位给恢复件，别多留一个重复的标签。
+        const stale = tabs.filter(
+          (tab) =>
+            !restoredIds.has(tab.id) &&
+            !tab.dirty &&
+            (tab.path === null ||
+              restored.some((item) => samePath(item.snapshot.path, tab.path))),
+        );
+        for (const tab of stale) {
+          tabs = removeTabMeta(tabs, tab.id);
+          await invoke('close_tab', { docId: tab.id }).catch(() => {});
+        }
+        const first = restored[0];
+        await switchToDocInline(first.doc_id, first.snapshot, true);
+        toast(zh.toast.recovered);
+      }).catch((err) => console.error(err));
     })
     .catch((err) => console.error(err));
 }
@@ -1902,6 +2196,23 @@ window.addEventListener('keydown', (event) => {
   // 查找 / 替换：任何视图都要能唤起，必须排在下面各视图分支之前。
   const accel = event.ctrlKey || event.metaKey;
   const accelKey = event.key.toLowerCase();
+  // 标签键位：三种视图与查找框里都该生效，且必须赶在浏览器默认行为之前
+  // （Ctrl+W / Ctrl+T 在 WebView 里会被当成关闭窗口 / 新开页面）。
+  if (accel && !event.altKey && accelKey === 't' && !event.shiftKey) {
+    event.preventDefault();
+    runAction('new-tab');
+    return;
+  }
+  if (accel && !event.altKey && accelKey === 'w') {
+    event.preventDefault();
+    runAction('close-tab');
+    return;
+  }
+  if (accel && !event.altKey && event.key === 'Tab') {
+    event.preventDefault();
+    runAction(event.shiftKey ? 'prev-tab' : 'next-tab');
+    return;
+  }
   if (accel && (accelKey === 'f' || accelKey === 'h')) {
     event.preventDefault();
     openFind(accelKey === 'h');
@@ -2675,7 +2986,7 @@ window.__mdviewSelfTest = async function () {
         }));
         await new Promise((r) => setTimeout(r, 260));
         const scrolledBy = window.scrollY - scrolledFrom;
-        const dragged = await invoke<Snapshot>('snapshot');
+        const dragged = await invoke<Snapshot>('snapshot', { docId: activeDocId });
         // 拖动中的锚点就是按下时的那个停靠点；head 必须已经跑到它下面几十行
         const anchor = dragged.selection ? dragged.selection[0] : -1;
         check('拖到边缘会自动向下滚', scrolledBy > 0, '+' + Math.round(scrolledBy) + 'px');
@@ -2731,7 +3042,7 @@ window.__mdviewSelfTest = async function () {
     await queue;
     pressCtrl('a');
     await queue;
-    const all = await invoke<Snapshot>('snapshot');
+    const all = await invoke<Snapshot>('snapshot', { docId: activeDocId });
     check('Ctrl+A 选到整篇',
       !!all.selection && all.selection[0] === 0 && all.selection[1] === all.stops - 1,
       JSON.stringify(all.selection) + ' / stops=' + all.stops);
@@ -2794,7 +3105,7 @@ window.__mdviewSelfTest = async function () {
     // 那种断言只会给假绿。判据由 `selection.test.js` 覆盖。
 
     // ---- M2：大纲侧栏 / 同步滚动 / 主题 ----
-    const fresh = await invoke<Snapshot>('snapshot');
+    const fresh = await invoke<Snapshot>('snapshot', { docId: activeDocId });
     check('大纲渲染出标题项',
       (fresh.outline || []).length > 0 && outlineEl.querySelectorAll('a[data-idx]').length === fresh.outline.length,
       'outline=' + (fresh.outline || []).length + ' links=' + outlineEl.querySelectorAll('a[data-idx]').length);
@@ -3060,17 +3371,19 @@ window.__mdviewSelfTest = async function () {
     const originalPath = meta.path;
     try {
       // 用注入路径打开已知存在的样张自身（不弹对话框），验证 open_file 返回
-      // 完整快照、前端能全量重绘、光标归零。Rust 单测另覆盖了「换成不同文件」。
-      const snap = await invoke<Snapshot | null>('open_file', { path: originalPath });
+      // 完整快照、前端能全量重绘、光标归零。同一路径已开着时返回原标签。
+      const opened = await invoke<DocSnapshot | null>('open_file', { path: originalPath });
+      const snap = opened?.snapshot ?? null;
       check('open_file 返回完整快照',
-        !!snap && Array.isArray(snap.blocks) && snap.blocks.length > 0 && snap.path === originalPath,
+        !!opened && opened.doc_id === activeDocId && !!snap &&
+          Array.isArray(snap.blocks) && snap.blocks.length > 0 && snap.path === originalPath,
         snap ? 'blocks=' + snap.blocks.length + ' path=' + snap.path : 'null');
       if (snap) {
         applySnapshot(snap);
         check('打开文件后正文全量重绘',
           docEl.children.length === snap.blocks.length,
           docEl.children.length + ' vs ' + snap.blocks.length);
-        check('打开文件后回到文档开头', caret !== null && caret.stop === 0,
+        check('打开文件后光标仍有落点', caret !== null,
           caret ? String(caret.stop) : 'null');
       }
     } catch (err) {
@@ -3123,18 +3436,20 @@ window.__mdviewSelfTest = async function () {
     // 样张 gbk.md 是真正的 GBK 字节（由脚本按 gbk 码表写出），只按 UTF-8 读
     // 会整篇变成替换字符。断言文本、编码标记与状态栏提示三处。
     try {
-      const gbk = await invoke<Snapshot | null>('open_file', { path: 'tests/fixtures/gbk.md' });
+      const gbkOpened = await invoke<DocSnapshot | null>('open_file', { path: 'tests/fixtures/gbk.md' });
+      const gbk = gbkOpened?.snapshot ?? null;
       check('GBK 文件按 GB18030 解码',
         !!gbk && (gbk.source || '').startsWith('# 中文标题'),
         gbk ? JSON.stringify((gbk.source || '').slice(0, 12)) : 'null');
       check('快照报告 GB18030 编码', gbk?.encoding === 'gb18030', String(gbk?.encoding));
-      if (gbk) adoptSnapshot(gbk);
+      if (gbkOpened) await receiveOpenedDoc(gbkOpened, true);
       await nextTick();   // 状态栏由 Vue 渲染，DOM 在下一个微任务才更新
       check('状态栏显示编码提示', (barEl.textContent || '').includes('GB18030'),
         (barEl.textContent || '').slice(0, 30));
       // 收尾：换回 UTF-8 样张，后面的断言不受影响（也顺带验证编码提示会消失）
-      const back = await invoke<Snapshot | null>('open_file', { path: originalPath });
-      if (back) adoptSnapshot(back);
+      const backOpened = await invoke<DocSnapshot | null>('open_file', { path: originalPath });
+      if (backOpened) await receiveOpenedDoc(backOpened, true);
+      const back = backOpened?.snapshot ?? null;
       await nextTick();
       check('换回 UTF-8 文件后不显示编码提示',
         back?.encoding === 'utf-8' && !(barEl.textContent || '').includes('GB18030'),
@@ -3147,11 +3462,12 @@ window.__mdviewSelfTest = async function () {
     // 这里直接 invoke('dispatch') 而不走 send/applyReply——后者收到 needs_path
     // 会真的弹出保存对话框，把自检挂住。
     try {
-      const fresh = await invoke<Snapshot | null>('new_file');
+      const freshOpened = await invoke<DocSnapshot>('new_file');
+      const fresh = freshOpened.snapshot;
       check('新建得到未命名空文档',
-        !!fresh && fresh.path === null && !fresh.dirty && fresh.stops >= 1,
-        fresh ? 'path=' + fresh.path + ' stops=' + fresh.stops : 'null');
-      if (fresh) adoptSnapshot(fresh);
+        fresh.path === null && !fresh.dirty && fresh.stops >= 1,
+        'path=' + fresh.path + ' stops=' + fresh.stops);
+      await receiveOpenedDoc(freshOpened, false);
       await nextTick();
       check('空文档显示空状态', !emptyEl?.hidden,
         emptyEl?.hidden ? 'hidden' : 'visible');
@@ -3164,11 +3480,14 @@ window.__mdviewSelfTest = async function () {
       await queue;
       check('有内容后空状态撤掉', !!emptyEl?.hidden,
         emptyEl?.hidden ? 'hidden' : 'visible');
-      const counted = await invoke<Snapshot>('snapshot');
+      const counted = await invoke<Snapshot>('snapshot', { docId: activeDocId });
       check('字数统计跟随输入', counted.words === 1, String(counted.words));
       check('状态栏显示字数', (barEl.textContent || '').includes('字数'),
         (barEl.textContent || '').slice(0, 24));
-      const reply = await invoke<Reply>('dispatch', { message: { kind: 'save' } });
+      const reply = await invoke<Reply>('dispatch', {
+        docId: activeDocId,
+        message: { kind: 'save' },
+      });
       check('未命名保存要求路径',
         reply.needs_path === true && reply.saved === false && reply.dirty === true,
         'needs_path=' + reply.needs_path + ' saved=' + reply.saved + ' dirty=' + reply.dirty);
@@ -3207,7 +3526,7 @@ window.__mdviewSelfTest = async function () {
       replaceInput.value = '青';
       replaceAllMatches();
       await queue;
-      const replaced = await invoke<Snapshot>('snapshot');
+      const replaced = await invoke<Snapshot>('snapshot', { docId: activeDocId });
       check('全部替换写回源码', replaced.source === '青', JSON.stringify(replaced.source));
       closeFind();
       check('查找栏可关闭', findEl.hidden, String(findEl.hidden));
@@ -3221,11 +3540,11 @@ window.__mdviewSelfTest = async function () {
       await queue;
       press('Tab');
       await queue;
-      const tabbed = await invoke<Snapshot>('snapshot');
+      const tabbed = await invoke<Snapshot>('snapshot', { docId: activeDocId });
       check('Tab 在段落插入两个空格', tabbed.source === '  青', JSON.stringify(tabbed.source));
       press('Tab', true);
       await queue;
-      const outdented = await invoke<Snapshot>('snapshot');
+      const outdented = await invoke<Snapshot>('snapshot', { docId: activeDocId });
       check('Shift+Tab 反缩进', outdented.source === '青', JSON.stringify(outdented.source));
     } catch (err) {
       check('Tab 缩进链路可用', false, String(err));
@@ -3247,7 +3566,7 @@ window.__mdviewSelfTest = async function () {
         linkUrlInput.value = 'b.md';
         submitLinkEdit(false);
         await queue;
-        const edited = await invoke<Snapshot>('snapshot');
+        const edited = await invoke<Snapshot>('snapshot', { docId: activeDocId });
         check('链接改写写回源码', edited.source === '[官网](b.md)',
           JSON.stringify(edited.source));
       }
@@ -3264,7 +3583,7 @@ window.__mdviewSelfTest = async function () {
           linkTextInput.value + ' / ' + linkUrlInput.value);
         submitLinkEdit(true);
         await queue;
-        const removed = await invoke<Snapshot>('snapshot');
+        const removed = await invoke<Snapshot>('snapshot', { docId: activeDocId });
         check('删除图片写回源码', removed.source === '', JSON.stringify(removed.source));
       }
     } catch (err) {
@@ -3277,7 +3596,7 @@ window.__mdviewSelfTest = async function () {
       await queue;
       send({ kind: 'insertLink', url: 'https://example.com', text: '示例' });
       await queue;
-      const linked = await invoke<Snapshot>('snapshot');
+      const linked = await invoke<Snapshot>('snapshot', { docId: activeDocId });
       check('插入链接写回源码', linked.source === '[示例](https://example.com)',
         JSON.stringify(linked.source));
 
@@ -3285,7 +3604,7 @@ window.__mdviewSelfTest = async function () {
       await queue;
       send({ kind: 'insertBlock', block: 'table', rows: 3, cols: 3 });
       await queue;
-      const tabled = await invoke<Snapshot>('snapshot');
+      const tabled = await invoke<Snapshot>('snapshot', { docId: activeDocId });
       check('插入表格即时成形', !!docEl.querySelector('table'), JSON.stringify(tabled.source));
 
       send({ kind: 'replaceSource', text: '' });
@@ -3299,7 +3618,7 @@ window.__mdviewSelfTest = async function () {
       await queue;
       send({ kind: 'insertBlock', block: 'codeBlock' });
       await queue;
-      const coded = await invoke<Snapshot>('snapshot');
+      const coded = await invoke<Snapshot>('snapshot', { docId: activeDocId });
       check('插入代码块即时成形', !!docEl.querySelector('.code') && coded.source === '```\n\n```',
         JSON.stringify(coded.source));
     } catch (err) {
@@ -3314,24 +3633,24 @@ window.__mdviewSelfTest = async function () {
       await queue;
       send({ kind: 'toggleInline', format: 'strong' });
       await queue;
-      const bolded = await invoke<Snapshot>('snapshot');
+      const bolded = await invoke<Snapshot>('snapshot', { docId: activeDocId });
       check('选中后加粗写回源码', bolded.source === '甲**乙丙**', JSON.stringify(bolded.source));
       check('加粗在视图里成形', !!docEl.querySelector('#doc .b'));
       send({ kind: 'toggleInline', format: 'strong' });
       await queue;
-      const plain = await invoke<Snapshot>('snapshot');
+      const plain = await invoke<Snapshot>('snapshot', { docId: activeDocId });
       check('再按一次摘掉标记', plain.source === '甲乙丙', JSON.stringify(plain.source));
       // 无选区：插占位并整段选中（占位是 `*斜体*` 里的「斜体」）
       send({ kind: 'setCaret', stop: 0, extend: false });
       await queue;
       send({ kind: 'toggleInline', format: 'emphasis' });
       await queue;
-      const placeholder = await invoke<Snapshot>('snapshot');
+      const placeholder = await invoke<Snapshot>('snapshot', { docId: activeDocId });
       check('无选区插入占位对', placeholder.source === '*斜体*甲乙丙',
         JSON.stringify(placeholder.source));
       send({ kind: 'undo' });
       await queue;
-      const restored = await invoke<Snapshot>('snapshot');
+      const restored = await invoke<Snapshot>('snapshot', { docId: activeDocId });
       check('行内格式一步撤销', restored.source === '甲乙丙', JSON.stringify(restored.source));
     } catch (err) {
       check('行内格式链路可用', false, String(err));
@@ -3369,7 +3688,7 @@ window.__mdviewSelfTest = async function () {
       await queue;
       send({ kind: 'indent', outdent: false });
       await queue;
-      const indented = await invoke<Snapshot>('snapshot');
+      const indented = await invoke<Snapshot>('snapshot', { docId: activeDocId });
       check('缩进宽度可配置', indented.source === '甲    ', JSON.stringify(indented.source));
 
       // 还原：自检结束后样张与用户偏好都不该被改过
@@ -3523,7 +3842,7 @@ window.__mdviewSelfTest = async function () {
         const rev = meta.revision;
         send({ kind: 'tableSortColumn', descending: false });
         await queue;
-        const sorted = (await invoke<Snapshot>('snapshot')).source;
+        const sorted = (await invoke<Snapshot>('snapshot', { docId: activeDocId })).source;
         check('按数值升序排序（10 不该排在 2 前面）',
           sorted.indexOf('丙') < sorted.indexOf('丁') &&
             sorted.indexOf('丁') < sorted.indexOf('甲') &&
@@ -3534,7 +3853,7 @@ window.__mdviewSelfTest = async function () {
         check('排序是一次事务', meta.revision === rev + 1, rev + ' → ' + meta.revision);
         send({ kind: 'undo' });
         await queue;
-        const back = (await invoke<Snapshot>('snapshot')).source;
+        const back = (await invoke<Snapshot>('snapshot', { docId: activeDocId })).source;
         check('一次撤销恢复排序前的行序', back === tableSrc, JSON.stringify(back.slice(0, 30)));
       }
     } catch (err) {
@@ -3644,7 +3963,7 @@ window.__mdviewSelfTest = async function () {
         new MouseEvent('mouseup', { clientX: cx, clientY: toY, bubbles: true, cancelable: true }),
       );
       await queue;
-      const after = await invoke<Snapshot>('snapshot');
+      const after = await invoke<Snapshot>('snapshot', { docId: activeDocId });
       const sel = after.selection;
       check(
         '大文档里能跨块拖选',
@@ -3653,6 +3972,64 @@ window.__mdviewSelfTest = async function () {
       );
     } catch (err) {
       check('大文档链路可用', false, String(err));
+    }
+
+    // ---- 多标签：两个标签互不串内容、脏标记与关闭行为 ----
+    try {
+      const tabA = activeDocId;
+      const sourceA = sourceText;
+      const openedB = await invoke<DocSnapshot>('new_file');
+      await receiveOpenedDoc(openedB, false);
+      const tabB = openedB.doc_id;
+      check('多标签：新标签进入标签栏',
+        tabs.length >= 2 && tabB !== tabA &&
+          document.documentElement.classList.contains('has-tabs'),
+        'tabs=' + tabs.length + ' A=' + tabA + ' B=' + tabB);
+      await nextTick();
+      check('多标签：标签栏渲染出标签',
+        document.querySelectorAll('#tabbar .tab').length === tabs.length,
+        document.querySelectorAll('#tabbar .tab').length + ' vs ' + tabs.length);
+      const tabbarEl = document.getElementById('tabbar');
+      check('多标签：标签栏可点击',
+        !!tabbarEl && getComputedStyle(tabbarEl).pointerEvents !== 'none',
+        tabbarEl ? getComputedStyle(tabbarEl).pointerEvents : '无标签栏');
+
+      send({ kind: 'insertText', text: '标签乙' });
+      await queue;
+      const snapB = await invoke<Snapshot>('snapshot', { docId: tabB });
+      check('多标签：新标签独立可编辑',
+        snapB.dirty && snapB.source.includes('标签乙') && activeDocId === tabB,
+        JSON.stringify(snapB.source.slice(0, 12)) + ' dirty=' + snapB.dirty);
+      await nextTick();
+      check('多标签：标签栏标出脏标签',
+        !!document.querySelector('#tabbar .tab.dirty'),
+        String(document.querySelectorAll('#tabbar .tab.dirty').length));
+
+      // 走真实的鼠标点击（Vue 组件 → bridge → editor），而不是直接调 runAction
+      document
+        .querySelector<HTMLElement>(`#tabbar .tab[data-tab="${tabA}"]`)
+        ?.click();
+      await queue;
+      check('多标签：切回原标签不串内容',
+        activeDocId === tabA && sourceText === sourceA,
+        'active=' + activeDocId + ' 长度=' + sourceText.length + '/' + sourceA.length);
+      const snapA = await invoke<Snapshot>('snapshot', { docId: tabA });
+      check('多标签：原标签未被写入', snapA.source === sourceA,
+        '长度=' + snapA.source.length);
+
+      runAction(`tab-select:${tabB}`);
+      await queue;
+      check('多标签：切回新标签内容仍在',
+        activeDocId === tabB && sourceText.includes('标签乙'),
+        'active=' + activeDocId + ' ' + JSON.stringify(sourceText.slice(0, 12)));
+
+      runAction(`tab-close:${tabB}`);
+      await queue;
+      check('多标签：关闭脏标签后回到剩余标签',
+        activeDocId === tabA && !tabs.some((tab) => tab.id === tabB),
+        'active=' + activeDocId + ' tabs=' + tabs.length);
+    } catch (err) {
+      check('多标签链路可用', false, String(err));
     }
   } catch (err) {
     check('自检未抛异常', false, String(err));

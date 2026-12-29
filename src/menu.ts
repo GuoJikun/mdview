@@ -45,6 +45,7 @@ export const MENU_LABELS: Record<MenuKey, string> = {
 export const MENUS: Record<MenuKey, MenuEntry[]> = {
   file: [
     { action: 'new-file', label: m.file.newFile, acc: 'Ctrl+N' },
+    { action: 'new-tab', label: m.file.newTab, acc: 'Ctrl+T' },
     { action: 'new-window', label: m.file.newWindow, acc: 'Ctrl+Shift+N' },
     { action: 'open-file', label: m.file.openFile, acc: 'Ctrl+O' },
     { action: 'open-folder', label: m.file.openFolder, acc: 'Ctrl+Shift+O' },
@@ -58,6 +59,7 @@ export const MENUS: Record<MenuKey, MenuEntry[]> = {
     { sep: true },
     { action: 'settings', label: m.file.settings, acc: 'Ctrl+,' },
     { sep: true },
+    { action: 'close-tab', label: m.file.closeTab, acc: 'Ctrl+W' },
     { action: 'close-window', label: m.file.closeWindow, acc: 'Alt+F4', danger: true },
   ],
   edit: [
@@ -150,6 +152,9 @@ export const MENUS: Record<MenuKey, MenuEntry[]> = {
     { sep: true },
     { action: 'doc-start', label: m.go.docStart, acc: 'Ctrl+Home' },
     { action: 'doc-end', label: m.go.docEnd, acc: 'Ctrl+End' },
+    { sep: true },
+    { action: 'prev-tab', label: m.go.prevTab, acc: 'Ctrl+Shift+Tab' },
+    { action: 'next-tab', label: m.go.nextTab, acc: 'Ctrl+Tab' },
   ],
   help: [
     { action: 'shortcuts', label: m.help.shortcuts, acc: 'Ctrl+/' },

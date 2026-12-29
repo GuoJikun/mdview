@@ -180,6 +180,22 @@ html[data-skin="hyperos"] .tb-logo { width: 20px; height: 20px; margin: 0 6px 0 
 html[data-skin="hyperos"] .tb-logo img { width: 18px; height: 18px; border-radius: 6px; }
 html[data-skin="hyperos"] .tb-ctl { width: 44px; }
 
+/* ---- 标签栏：胶囊页签，透明底与无边框标题栏连成一片 ---- */
+html[data-skin="hyperos"] #tabbar {
+  background: transparent; border-bottom-color: transparent;
+  padding: 0 10px; gap: 4px; align-items: center;
+}
+html[data-skin="hyperos"] #tabbar .tab {
+  height: 26px; border: 0; border-radius: 999px;
+  padding: 0 8px 0 12px; background: transparent;
+}
+html[data-skin="hyperos"] #tabbar .tab:hover { background: var(--hover); }
+html[data-skin="hyperos"] #tabbar .tab.active {
+  background: var(--accent-soft); color: var(--accent); font-weight: 600;
+}
+html[data-skin="hyperos"] #tabbar .tab.active::before { display: none; }
+html[data-skin="hyperos"] #tabbar .tab-new { border-radius: 999px; }
+
 /* ---- 下拉菜单：16px 圆角、30px 行高、9px 行圆角 ---- */
 html[data-skin="hyperos"] #tb-menu-popup {
   padding: 6px;
@@ -213,7 +229,7 @@ html[data-skin="hyperos"] #tb-menu-popup .submenu-trigger.open .mark-check { col
 /* ---- 大纲侧栏：浮起的玻璃卡片，与正文之间留出 10px 缝 ---- */
 html[data-skin="hyperos"].has-workspace { --files-gap: 8px; }
 html[data-skin="hyperos"] #files {
-  top: calc(var(--chrome-h) + var(--canvas-gap));
+  top: calc(var(--chrome-h) + var(--canvas-gap) + var(--tabs-h));
   padding: 12px 8px 10px;
   border: 1px solid var(--sk-card-edge);
   border-right: 1px solid var(--sk-card-edge);
@@ -225,7 +241,7 @@ html[data-skin="hyperos"] #files {
   font-family: var(--font-ui);
 }
 html[data-skin="hyperos"] #outline {
-  top: calc(var(--chrome-h) + var(--canvas-gap) + var(--files-h) + var(--files-gap));
+  top: calc(var(--chrome-h) + var(--canvas-gap) + var(--tabs-h) + var(--files-h) + var(--files-gap));
   bottom: calc(var(--bar-h) + var(--bar-gap) + 8px);
   padding: 16px 10px 14px;
   border: 1px solid var(--sk-card-edge);

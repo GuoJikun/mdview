@@ -59,6 +59,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 
     if (cmd !== 'dispatch') h.events.push(cmd);
     switch (cmd) {
+      case 'list_docs': return [{ doc_id: 1, snapshot: snapshot() }];
       case 'snapshot': return snapshot();
       case 'dispatch': {
         const message = args!.message!;
@@ -82,7 +83,7 @@ vi.mock('@tauri-apps/api/core', () => ({
         return null; // 模拟用户取消，保留当前会话供下一项检查
       case 'pick_save_path': return '/next.md';
       case 'recent_files': return [];
-      case 'backup_recovery': return null;
+      case 'backup_recovery': return [];
       case 'write_backup': return false;
       case 'ready': return 1;
       case 'confirm_discard':

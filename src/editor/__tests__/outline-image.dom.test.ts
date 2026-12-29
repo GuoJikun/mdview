@@ -54,7 +54,11 @@ const h = vi.hoisted(() => {
 });
 
 vi.mock('@tauri-apps/api/core', () => ({
-  invoke: vi.fn(async (cmd: string) => (cmd === 'snapshot' ? h.snapshot : [])),
+  invoke: vi.fn(async (cmd: string) => {
+    if (cmd === 'list_docs') return [{ doc_id: 1, snapshot: h.snapshot }];
+    if (cmd === 'backup_recovery') return [];
+    return cmd === 'snapshot' ? h.snapshot : [];
+  }),
 }));
 
 vi.mock('@tauri-apps/api/event', () => ({

@@ -53,6 +53,13 @@ export const zh = {
     sortDesc: '按本列降序排列',
   },
 
+  /** 标签栏（有多个标签时出现在标题栏下方）。 */
+  tabs: {
+    label: '打开的文档',
+    newTab: '新建标签页',
+    close: '关闭标签页',
+  },
+
   /** 自绘标题栏（Windows / Linux；macOS 用系统标题栏，这里用不到）。 */
   titleBar: {
     menus: '应用菜单',
@@ -164,6 +171,10 @@ export const zh = {
     exportFailed: (err: unknown) => `导出失败：${err}`,
     externalModifiedSaveRejected: '文件已被外部修改，保存被拒',
     externalModified: '文件已被外部修改，请重新打开以载入最新内容',
+    externalModifiedFile: (name: string) =>
+      `${name} 已被外部修改，请重新加载以载入最新内容`,
+    tabSwitchFailed: (err: unknown) => `切换标签失败：${err}`,
+    tabCloseFailed: (err: unknown) => `关闭标签失败：${err}`,
     recovered: '已恢复上次未保存的内容',
     closeConfirmFailed: (err: unknown) => `关闭确认失败：${err}`,
     recentCleared: '已清除最近记录',
@@ -228,6 +239,7 @@ export const zh = {
     file: {
       title: '文件',
       newFile: '新建',
+      newTab: '新建标签页',
       newWindow: '新建窗口',
       openFile: '打开文件…',
       openFolder: '打开文件夹…',
@@ -238,6 +250,7 @@ export const zh = {
       saveAs: '另存为…',
       exportHtml: '导出 HTML…',
       settings: '偏好设置…',
+      closeTab: '关闭标签页',
       closeWindow: '关闭窗口',
     },
     edit: {
@@ -291,6 +304,8 @@ export const zh = {
       nextHeading: '下一个标题',
       docStart: '文档开头',
       docEnd: '文档结尾',
+      prevTab: '上一个标签页',
+      nextTab: '下一个标签页',
     },
     help: {
       title: '帮助',

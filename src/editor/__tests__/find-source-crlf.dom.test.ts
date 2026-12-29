@@ -45,6 +45,8 @@ vi.mock('@tauri-apps/api/core', () => ({
         return { revision: 1, dirty: false, source: h.source } as never;
       }
     }
+    if (cmd === 'list_docs') return [{ doc_id: 1, snapshot: h.snapshot }];
+    if (cmd === 'backup_recovery') return [];
     return cmd === 'snapshot' ? h.snapshot : {};
   }),
 }));

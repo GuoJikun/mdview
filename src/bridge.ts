@@ -22,9 +22,19 @@ export type ThemeMode = 'system' | 'light' | 'dark';
 export type ThemeName = 'light' | 'dark';
 export type ViewMode = 'wysiwyg' | 'reading' | 'source';
 
+/** 标签栏用的只读标签摘要（与 `src/tabs.ts` 的 TabMeta 同形，多一个 active）。 */
+export interface TabView {
+  id: number;
+  path: string | null;
+  dirty: boolean;
+  active: boolean;
+}
+
 export interface BridgeState {
   /** 当前文件路径；未命名文档为 null。 */
   path: string | null;
+  /** 窗口里的全部标签，顺序与后端一致。 */
+  tabs: TabView[];
   /** 标题栏文案（文件名 + 脏标记 + 应用名）。 */
   title: string;
   dirty: boolean;
@@ -87,6 +97,7 @@ const TOAST_MS = 1400;
 
 const store = reactive<BridgeState>({
   path: null,
+  tabs: [],
   title: document.title || 'mdview',
   dirty: false,
   blocks: 0,

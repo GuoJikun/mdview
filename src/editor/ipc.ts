@@ -151,6 +151,24 @@ export interface Snapshot {
   encoding?: string;
 }
 
+/** 打开 / 新建 / 恢复一个标签的返回：后端分配的 doc_id 与它的全量快照。 */
+export interface DocSnapshot {
+  doc_id: number;
+  snapshot: Snapshot;
+}
+
+/** 关闭标签的回包。`replacement` 只在关掉最后一个标签时出现（后端补的空文档）。 */
+export interface CloseTabResult {
+  closed: boolean;
+  replacement: DocSnapshot | null;
+}
+
+/** `external-change` 事件的负载。每个标签各自一个 Watcher，事件带 doc_id 区分。 */
+export interface ExternalChange {
+  docId: number;
+  path: string;
+}
+
 /** 「停靠点 → 像素」的测量结果。`el` 供 preedit 复制字体、判定表格用。 */
 export interface CaretPos {
   x: number;

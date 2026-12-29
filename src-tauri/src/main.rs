@@ -89,42 +89,191 @@ fn should_hold_close(guards: &CloseGuards, label: &str, dirty: bool) -> bool {
     dirty || guards.frontend_ready(label)
 }
 
-/// 窗口标签 → 编辑会话。
+/// 一个窗口里打开的所有文档标签。
 ///
-/// `Session` 内部是 `Arc<Mutex<AppState>>`，克隆只复制句柄，命令拿到的是
-/// 同一份文档。用注册表而不是 Tauri 的全局 `State<Session>`，是因为
-/// `Manager::manage` 只有应用级作用域，没有「每个窗口一份」的容器。
-#[derive(Clone, Default)]
-struct Sessions(Arc<Mutex<HashMap<String, Session>>>);
+/// 第一个标签恒为 1 号（沿用单文档时代「一个窗口一份会话」的语义，也让
+/// 升级前按窗口标签命名的崩溃副本继续可读）；之后新开的标签从 2 递增。
+/// `docs` 保持插入顺序，前端标签栏按这个顺序排。
+struct WindowDocs {
+    next_id: u64,
+    docs: Vec<(u64, Session)>,
+}
 
-impl Sessions {
-    fn insert(&self, label: impl Into<String>, session: Session) {
-        if let Ok(mut map) = self.0.lock() {
-            map.insert(label.into(), session);
+impl WindowDocs {
+    fn with_first(session: Session) -> Self {
+        Self {
+            next_id: 2,
+            docs: vec![(1, session)],
         }
     }
 
-    fn get(&self, label: &str) -> Option<Session> {
-        self.0.lock().ok()?.get(label).cloned()
+    fn add(&mut self, session: Session) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.docs.push((id, session));
+        id
     }
 
+    fn get(&self, doc_id: u64) -> Option<Session> {
+        self.docs
+            .iter()
+            .find(|(id, _)| *id == doc_id)
+            .map(|(_, session)| session.clone())
+    }
+
+    fn remove(&mut self, doc_id: u64) -> Option<Session> {
+        let index = self.docs.iter().position(|(id, _)| *id == doc_id)?;
+        Some(self.docs.remove(index).1)
+    }
+
+    fn any_dirty(&self) -> bool {
+        self.docs.iter().any(|(_, session)| session.is_dirty())
+    }
+
+    fn find_by_path(&self, path: &Path) -> Option<(u64, Session)> {
+        self.docs
+            .iter()
+            .find(|(_, session)| {
+                session
+                    .watch_path()
+                    .as_deref()
+                    .is_some_and(|open| same_file_path(open, path))
+            })
+            .map(|(id, session)| (*id, session.clone()))
+    }
+
+    fn entries(&self) -> Vec<(u64, Session)> {
+        self.docs.clone()
+    }
+}
+
+/// 两个路径是否指向同一个文件。沿用前端 `samePath` 的判据：统一斜杠、
+/// 不区分大小写（Windows / macOS 默认大小写不敏感，Linux 上同一路径的
+/// 大小写本来也一致）；先转成绝对路径，让命令行传进来的相对路径与
+/// 侧栏 / 对话框给的绝对路径也能认出是同一个文件。
+fn same_file_path(a: &Path, b: &Path) -> bool {
+    let norm = |p: &Path| {
+        let absolute = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+        absolute.to_string_lossy().replace('\\', "/").to_lowercase()
+    };
+    norm(a) == norm(b)
+}
+
+/// 窗口标签 → 该窗口里的全部文档标签。
+///
+/// 单文档时代这里直接是 `窗口标签 → Session`；多标签之后每个窗口是一组
+/// `(doc_id, Session)`，所有文档 IPC 都带 `docId`，靠 `(窗口, doc_id)` 双键
+/// 定位，天然不会把 A 标签的输入打到 B 标签上。
+#[derive(Clone, Default)]
+struct Sessions(Arc<Mutex<HashMap<String, WindowDocs>>>);
+
+impl Sessions {
+    /// 登记窗口的第一个文档（1 号标签）。窗口已存在时覆盖——只在启动同一条
+    /// 路径上调用，不会误伤活着的标签。
+    fn insert(&self, label: impl Into<String>, session: Session) {
+        if let Ok(mut map) = self.0.lock() {
+            map.insert(label.into(), WindowDocs::with_first(session));
+        }
+    }
+
+    /// 在窗口里追加一个标签，返回新分配的 `doc_id`。
+    fn add(&self, label: &str, session: Session) -> Result<u64, String> {
+        let mut map = self
+            .0
+            .lock()
+            .map_err(|_| "会话注册表锁中毒".to_string())?;
+        let window = map
+            .get_mut(label)
+            .ok_or_else(|| format!("窗口 {label} 没有对应的文档会话"))?;
+        Ok(window.add(session))
+    }
+
+    fn get(&self, label: &str, doc_id: u64) -> Option<Session> {
+        self.0.lock().ok()?.get(label)?.get(doc_id)
+    }
+
+    fn remove_doc(&self, label: &str, doc_id: u64) -> Option<Session> {
+        self.0.lock().ok()?.get_mut(label)?.remove(doc_id)
+    }
+
+    /// 窗口销毁时清掉整组标签，watcher 下一轮也会撤掉对应监听。
     fn remove(&self, label: &str) {
         if let Ok(mut map) = self.0.lock() {
             map.remove(label);
         }
     }
 
+    fn any_dirty(&self, label: &str) -> bool {
+        self.0
+            .lock()
+            .ok()
+            .and_then(|map| map.get(label).map(WindowDocs::any_dirty))
+            .unwrap_or(false)
+    }
+
+    fn count(&self, label: &str) -> usize {
+        self.0
+            .lock()
+            .ok()
+            .and_then(|map| map.get(label).map(|window| window.docs.len()))
+            .unwrap_or(0)
+    }
+
+    fn find_by_path(&self, label: &str, path: &Path) -> Option<(u64, Session)> {
+        self.0
+            .lock()
+            .ok()?
+            .get(label)?
+            .find_by_path(path)
+    }
+
+    fn docs_of(&self, label: &str) -> Vec<(u64, Session)> {
+        self.0
+            .lock()
+            .ok()
+            .and_then(|map| map.get(label).map(WindowDocs::entries))
+            .unwrap_or_default()
+    }
+
     /// 快照一份给 watcher 线程遍历，避免持锁做文件 I/O。
-    fn entries(&self) -> Vec<(String, Session)> {
+    fn entries(&self) -> Vec<(String, u64, Session)> {
         self.0
             .lock()
             .map(|map| {
                 map.iter()
-                    .map(|(label, session)| (label.clone(), session.clone()))
+                    .flat_map(|(label, window)| {
+                        window
+                            .docs
+                            .iter()
+                            .map(move |(doc_id, session)| (label.clone(), *doc_id, session.clone()))
+                    })
                     .collect()
             })
             .unwrap_or_default()
     }
+}
+
+/// 窗口发来的「外部修改」事件负载：哪个标签、哪个文件。
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExternalChange {
+    doc_id: u64,
+    path: String,
+}
+
+/// 打开 / 新建标签的返回：新标签的 id 与它的全量快照。
+#[derive(serde::Serialize)]
+struct DocSnapshot {
+    doc_id: u64,
+    snapshot: Snapshot,
+}
+
+/// 关闭标签的结果。`replacement` 只在关掉最后一个标签时出现：后端补一份
+/// 未命名空文档，窗口不会因此变成零标签。
+#[derive(serde::Serialize)]
+struct CloseTabResult {
+    closed: bool,
+    replacement: Option<DocSnapshot>,
 }
 
 /// 外部修改轮询：一个线程看所有窗口。
@@ -133,53 +282,70 @@ impl Sessions {
 /// `NotifyWatcher`；路径变了就重建（NotifyWatcher 绑定构造时的路径）。
 /// 事件只发给对应窗口，不能广播——否则 B 窗口会提示 A 文件被改了。
 fn watch_loop(app: tauri::AppHandle, sessions: Sessions) {
-    let mut active: HashMap<String, (PathBuf, mdview_app::NotifyWatcher)> = HashMap::new();
+    let mut active: HashMap<(String, u64), (PathBuf, mdview_app::NotifyWatcher)> = HashMap::new();
     loop {
         let entries = sessions.entries();
-        let alive: std::collections::HashSet<String> =
-            entries.iter().map(|(label, _)| label.clone()).collect();
+        let alive: std::collections::HashSet<(String, u64)> = entries
+            .iter()
+            .map(|(label, doc_id, _)| (label.clone(), *doc_id))
+            .collect();
 
-        for (label, session) in &entries {
+        for (label, doc_id, session) in &entries {
+            let key = (label.clone(), *doc_id);
             let target = session.watch_path();
             let unchanged = active
-                .get(label)
+                .get(&key)
                 .is_some_and(|(path, _)| Some(path) == target.as_ref());
             if !unchanged {
-                active.remove(label);
+                active.remove(&key);
                 if let Some(path) = target {
                     match mdview_app::NotifyWatcher::new(&path) {
                         Ok(watcher) => {
-                            log::info!("窗口 {label} 启动外部修改监听：{}", path.display());
-                            active.insert(label.clone(), (path, watcher));
+                            log::info!(
+                                "窗口 {label} 标签 {doc_id} 启动外部修改监听：{}",
+                                path.display()
+                            );
+                            active.insert(key.clone(), (path, watcher));
                         }
                         Err(err) => {
-                            log::warn!("窗口 {label} 文件监听未启动（不影响编辑）：{err}");
+                            log::warn!(
+                                "窗口 {label} 标签 {doc_id} 文件监听未启动（不影响编辑）：{err}"
+                            );
                         }
                     }
                 }
             }
-            if let Some((path, watcher)) = active.get_mut(label)
+            if let Some((path, watcher)) = active.get_mut(&key)
                 && !watcher.poll().is_empty()
                 && session.externally_modified()
                 && let Some(window) = app.get_webview_window(label)
             {
-                log::info!("窗口 {label} 检测到外部修改：{}", path.display());
-                let _ = window.emit("external-change", path.to_string_lossy());
+                log::info!(
+                    "窗口 {label} 标签 {doc_id} 检测到外部修改：{}",
+                    path.display()
+                );
+                let _ = window.emit(
+                    "external-change",
+                    ExternalChange {
+                        doc_id: *doc_id,
+                        path: path.to_string_lossy().into_owned(),
+                    },
+                );
             }
         }
 
-        // 窗口已关：连同它的监听一起撤掉，别让线程继续握着旧文件
-        active.retain(|label, _| alive.contains(label));
+        // 窗口或标签已关：连同它的监听一起撤掉，别让线程继续握着旧文件
+        active.retain(|key, _| alive.contains(key));
         std::thread::sleep(std::time::Duration::from_millis(400));
     }
 }
 
-/// 取调用窗口的会话。标签在注册表里找不到，说明窗口正在销毁（或注册前就发起了
-/// IPC），命令如实报错，不去碰别的窗口。
-fn session_of(label: &str, sessions: &Sessions) -> Result<Session, String> {
+/// 取调用窗口里某个标签的会话。标签在注册表里找不到，说明它刚被关掉（或
+/// 注册前就发起了 IPC），命令如实报错，不去碰同窗口的别的标签。
+fn session_of(label: &str, doc_id: u64, sessions: &Sessions) -> Result<Session, String> {
     sessions
-        .get(label)
-        .ok_or_else(|| format!("窗口 {label} 没有对应的文档会话"))
+        .get(label, doc_id)
+        .ok_or_else(|| format!("窗口 {label} 没有标签 {doc_id} 对应的文档会话"))
 }
 
 /// 前端资源的内容指纹，由 `build.rs` 注入。
@@ -189,12 +355,26 @@ fn session_of(label: &str, sessions: &Sessions) -> Result<Session, String> {
 #[allow(dead_code)]
 const WEB_STAMP: &str = env!("MDVIEW_WEB_STAMP");
 
+/// 启动 / 页面刷新时列出窗口里的全部标签（带全量快照），标签顺序即打开顺序。
+#[tauri::command]
+fn list_docs(window: tauri::Window, sessions: tauri::State<'_, Sessions>) -> Vec<DocSnapshot> {
+    sessions
+        .docs_of(window.label())
+        .into_iter()
+        .map(|(doc_id, session)| DocSnapshot {
+            doc_id,
+            snapshot: session.snapshot(),
+        })
+        .collect()
+}
+
 #[tauri::command]
 fn snapshot(
     window: tauri::Window,
     sessions: tauri::State<'_, Sessions>,
+    doc_id: u64,
 ) -> Result<Snapshot, String> {
-    Ok(session_of(window.label(), &sessions)?.snapshot())
+    Ok(session_of(window.label(), doc_id, &sessions)?.snapshot())
 }
 
 #[tauri::command]
@@ -202,6 +382,7 @@ fn dispatch(
     app: tauri::AppHandle,
     window: tauri::Window,
     sessions: tauri::State<'_, Sessions>,
+    doc_id: u64,
     message: Wire,
 ) -> Result<Reply, String> {
     // 另存为会把文档改绑到一个新路径：这条路径要进最近列表。
@@ -210,7 +391,7 @@ fn dispatch(
         Wire::SaveTo { path } => Some(PathBuf::from(path)),
         _ => None,
     };
-    let reply = session_of(window.label(), &sessions)?.dispatch(message);
+    let reply = session_of(window.label(), doc_id, &sessions)?.dispatch(message);
     if reply.saved
         && let Some(path) = saved_to
     {
@@ -243,9 +424,10 @@ fn clear_recent_files(app: tauri::AppHandle) {
 fn load_image(
     window: tauri::Window,
     sessions: tauri::State<'_, Sessions>,
+    doc_id: u64,
     url: String,
 ) -> Option<String> {
-    let session = session_of(window.label(), &sessions).ok()?;
+    let session = session_of(window.label(), doc_id, &sessions).ok()?;
     image_data_url(&session, &url)
 }
 
@@ -274,20 +456,23 @@ fn ready(
     sessions: tauri::State<'_, Sessions>,
     mode: tauri::State<'_, RunMode>,
 ) -> usize {
-    let snapshot = session_of(window.label(), &sessions).map(|session| session.snapshot());
-    let blocks = match &snapshot {
-        Ok(snap) => {
+    let docs = sessions.docs_of(window.label());
+    let blocks = match docs.first() {
+        Some((doc_id, session)) => {
+            let snap = session.snapshot();
             log::info!(
-                "前端就绪：窗口={} / {} 块 / {} 停靠点 / 路径={:?}",
+                "前端就绪：窗口={} 标签数={} 活动标签={} / {} 块 / {} 停靠点 / 路径={:?}",
                 window.label(),
+                docs.len(),
+                doc_id,
                 snap.blocks.len(),
                 snap.stops,
                 snap.path
             );
             snap.blocks.len()
         }
-        Err(err) => {
-            log::warn!("前端就绪，但{err}");
+        None => {
+            log::warn!("前端就绪，但窗口 {} 没有对应的文档会话", window.label());
             0
         }
     };
@@ -317,18 +502,10 @@ fn selftest(app: tauri::AppHandle, report: String) {
 /// 要么用户点了「继续」（认了这次丢失）。
 ///
 /// 自检模式一律放行：自检会反复换文档，弹框会直接把它挂死。
-fn ask_discard(
-    app: &tauri::AppHandle,
-    window: &tauri::Window,
-    sessions: &Sessions,
-    what: &str,
-) -> bool {
+fn ask_discard_dirty(app: &tauri::AppHandle, dirty: bool, what: &str) -> bool {
     if app.state::<RunMode>().self_test {
         return true;
     }
-    let dirty = sessions
-        .get(window.label())
-        .is_some_and(|session| session.is_dirty());
     if !dirty {
         return true;
     }
@@ -340,6 +517,21 @@ fn ask_discard(
             "取消".to_string(),
         ))
         .blocking_show()
+}
+
+/// 窗口级确认：关窗时检查窗口里**所有**标签是否有未保存改动。
+fn ask_discard(
+    app: &tauri::AppHandle,
+    window: &tauri::Window,
+    sessions: &Sessions,
+    what: &str,
+) -> bool {
+    ask_discard_dirty(app, sessions.any_dirty(window.label()), what)
+}
+
+/// 单个标签级确认：关闭 / 重新加载只关心那一个标签是否脏。
+fn ask_discard_session(app: &tauri::AppHandle, session: &Session, what: &str) -> bool {
+    ask_discard_dirty(app, session.is_dirty(), what)
 }
 
 /// 关窗前确认。`action` 只决定文案：`close` 是关窗，其余按换文档处理。
@@ -375,29 +567,29 @@ fn force_close(window: tauri::Window, guards: tauri::State<'_, CloseGuards>) {
     let _ = window.close();
 }
 
-/// 文件 → 新建：换成未命名空文档。
+/// 文件 → 新建 / 新建标签页：在窗口里追加一个未命名空标签。
 ///
-/// 有未保存改动时先问一句；用户取消返回 `Ok(None)`，前端什么都不做。
-///
-/// 返回 `Result` 是 Tauri 对「带引用的 async 命令」的硬性要求（见 open_file）。
+/// 多标签之后新建不再顶掉当前文档，所以不需要「未保存」确认；当前标签
+/// 原样留在旁边。返回新标签的 `doc_id` 与快照供前端加进标签栏并切过去。
 #[tauri::command]
 async fn new_file(
-    app: tauri::AppHandle,
     window: tauri::Window,
     sessions: tauri::State<'_, Sessions>,
-) -> Result<Option<Snapshot>, String> {
-    let session = session_of(window.label(), &sessions)?;
-    if !ask_discard(&app, &window, &sessions, "新建文档") {
-        return Ok(None);
-    }
-    log::info!("新建文档：窗口={} 切到未命名空文档", window.label());
-    Ok(Some(session.new_file()))
+) -> Result<DocSnapshot, String> {
+    let session = Session::open(None)?;
+    let doc_id = sessions.add(window.label(), session.clone())?;
+    log::info!("新建文档：窗口={} 标签={doc_id} 切到未命名空文档", window.label());
+    Ok(DocSnapshot {
+        doc_id,
+        snapshot: session.snapshot(),
+    })
 }
 
-/// 文件 → 打开文件：弹原生对话框选 .md，读盘后整体替换文档。
+/// 文件 → 打开文件：弹原生对话框选 .md，读盘后放进一个新标签。
 ///
-/// 用 async command 承载 blocking_pick_file（对话框会阻塞），避免卡住主 UI 线程。
-/// 用户取消时返回 Ok(None)，前端据此不做任何改动。读盘/解析失败返回 Err。
+/// 多标签之后打开不再替换当前文档：同一路径已经在本窗口某个标签里开着时
+/// 直接返回那个标签（前端切过去），不重复加载、也不丢它的撤销栈与光标。
+/// 用户取消时返回 `Ok(None)`，前端据此不做任何改动。读盘/解析失败返回 Err。
 ///
 /// `path` 可选：正常菜单调用不传，走对话框；传入时直接用该路径——给端到端自检
 /// 一条不弹窗也能走完整链路的注入点。
@@ -407,13 +599,7 @@ async fn open_file(
     window: tauri::Window,
     sessions: tauri::State<'_, Sessions>,
     path: Option<PathBuf>,
-) -> Result<Option<Snapshot>, String> {
-    let session = session_of(window.label(), &sessions)?;
-    // 先问再选文件：已经决定要换文档了，别让用户选完才发现不让开。
-    // 没有未保存改动时这一步直接放行，不打扰。
-    if !ask_discard(&app, &window, &sessions, "打开另一个文件") {
-        return Ok(None);
-    }
+) -> Result<Option<DocSnapshot>, String> {
     let path = match path {
         Some(p) => p,
         None => {
@@ -430,13 +616,73 @@ async fn open_file(
                 .map_err(|_| "选中的文件路径无效".to_string())?
         }
     };
+    if let Some((doc_id, existing)) = sessions.find_by_path(window.label(), &path) {
+        log::info!(
+            "打开文件：{}（窗口={} 已在标签 {doc_id} 打开，直接切换）",
+            path.display(),
+            window.label()
+        );
+        return Ok(Some(DocSnapshot {
+            doc_id,
+            snapshot: existing.snapshot(),
+        }));
+    }
     log::info!("打开文件：{}（窗口={}）", path.display(), window.label());
-    let snap = session.open_file(path.clone())?;
+    let session = Session::open(Some(path.clone()))?;
+    let doc_id = sessions.add(window.label(), session.clone())?;
     // 自检反复打开样张，不该污染用户的最近列表。
     if !app.state::<RunMode>().self_test {
         remember_recent(&app, &path);
     }
-    Ok(Some(snap))
+    Ok(Some(DocSnapshot {
+        doc_id,
+        snapshot: session.snapshot(),
+    }))
+}
+
+/// 文件 → 关闭标签页：有未保存改动时先确认；关掉后通知前端移除标签。
+///
+/// 关掉窗口里最后一个标签时，后端顺手补一个未命名空标签（`replacement`），
+/// 窗口不会变成零标签；想退出请用「关闭窗口」。
+#[tauri::command]
+async fn close_tab(
+    app: tauri::AppHandle,
+    window: tauri::Window,
+    sessions: tauri::State<'_, Sessions>,
+    doc_id: u64,
+) -> Result<CloseTabResult, String> {
+    let session = session_of(window.label(), doc_id, &sessions)?;
+    if !ask_discard_session(&app, &session, "关闭标签页") {
+        return Ok(CloseTabResult {
+            closed: false,
+            replacement: None,
+        });
+    }
+    // 用户确认丢弃未保存改动后，这个标签的崩溃副本也要一起清掉，
+    // 否则下次启动会把这个已经关掉的标签当成崩溃残留再问一遍。
+    let path = session.watch_path();
+    sessions.remove_doc(window.label(), doc_id);
+    backup::discard(&app, &backup_key(window.label(), doc_id), path.as_deref());
+    if sessions.count(window.label()) > 0 {
+        log::info!("关闭标签页：窗口={} 标签={doc_id}", window.label());
+        return Ok(CloseTabResult {
+            closed: true,
+            replacement: None,
+        });
+    }
+    let fresh = Session::open(None)?;
+    let new_id = sessions.add(window.label(), fresh.clone())?;
+    log::info!(
+        "关闭最后一个标签页：窗口={} 补一份未命名文档（标签={new_id}）",
+        window.label()
+    );
+    Ok(CloseTabResult {
+        closed: true,
+        replacement: Some(DocSnapshot {
+            doc_id: new_id,
+            snapshot: fresh.snapshot(),
+        }),
+    })
 }
 
 /// 文件 → 打开文件夹：选一个目录作为工作区，侧栏列出里面的 Markdown 文件。
@@ -510,6 +756,7 @@ async fn pick_image(
     app: tauri::AppHandle,
     window: tauri::Window,
     sessions: tauri::State<'_, Sessions>,
+    doc_id: u64,
     path: Option<PathBuf>,
 ) -> Result<Option<String>, String> {
     let source = match path {
@@ -528,7 +775,7 @@ async fn pick_image(
                 .map_err(|_| "选中的图片路径无效".to_string())?
         }
     };
-    let session = session_of(window.label(), &sessions)?;
+    let session = session_of(window.label(), doc_id, &sessions)?;
     let Some(document) = session.watch_path() else {
         log::info!("插入图片：文档未保存，写绝对路径 {}", source.display());
         return Ok(Some(source.display().to_string()));
@@ -583,8 +830,9 @@ async fn export_html(
     app: tauri::AppHandle,
     window: tauri::Window,
     sessions: tauri::State<'_, Sessions>,
+    doc_id: u64,
 ) -> Result<Option<String>, String> {
-    let session = session_of(window.label(), &sessions)?;
+    let session = session_of(window.label(), doc_id, &sessions)?;
     let (text, doc_path, _) = session.backup_payload();
     let stem = doc_path
         .as_ref()
@@ -629,64 +877,85 @@ async fn write_backup(
     app: tauri::AppHandle,
     window: tauri::Window,
     sessions: tauri::State<'_, Sessions>,
+    doc_id: u64,
 ) -> Result<bool, String> {
     if app.state::<RunMode>().self_test {
         return Ok(false);
     }
-    let session = session_of(window.label(), &sessions)?;
+    let session = session_of(window.label(), doc_id, &sessions)?;
     let (text, path, dirty) = session.backup_payload();
+    let key = backup_key(window.label(), doc_id);
     if !dirty || text.is_empty() {
-        backup::discard(&app, window.label(), path.as_deref());
+        backup::discard(&app, &key, path.as_deref());
         return Ok(false);
     }
-    backup::save(&app, window.label(), path.as_deref(), &text)?;
+    backup::save(&app, &key, path.as_deref(), &text)?;
     Ok(true)
+}
+
+/// 崩溃副本的存储 key：1 号标签沿用窗口标签（升级前的副本继续有效），
+/// 其余标签带序号，同一窗口里多个未命名标签的副本不会互相覆盖。
+fn backup_key(label: &str, doc_id: u64) -> String {
+    if doc_id == 1 {
+        label.to_string()
+    } else {
+        format!("{label}--{doc_id}")
+    }
 }
 
 /// 启动时问一句：上次是不是崩了、有没有没保存的内容要恢复。
 ///
-/// 只有「副本存在且不比磁盘旧」才会问（判据见 `backup::pending`）。
-/// 用户选恢复就返回新快照，选丢弃就删掉副本返回 `Ok(None)`。
+/// 多标签下窗口里可能有好几份副本（每个脏标签一份）：逐个问，恢复的每份
+/// 都返回一个 `DocSnapshot`，前端加进标签栏。选丢弃就删掉副本。
+/// 没有副本时返回空列表。
 #[tauri::command]
 async fn backup_recovery(
     app: tauri::AppHandle,
     window: tauri::Window,
     sessions: tauri::State<'_, Sessions>,
-) -> Result<Option<Snapshot>, String> {
+) -> Result<Vec<DocSnapshot>, String> {
     if app.state::<RunMode>().self_test {
-        return Ok(None);
+        return Ok(Vec::new());
     }
-    let session = session_of(window.label(), &sessions)?;
-    let (_, path, _) = session.backup_payload();
-    let Some((meta, text)) = backup::pending(&app, window.label(), path.as_deref()) else {
-        return Ok(None);
-    };
-    let what = meta
-        .path
-        .clone()
-        .unwrap_or_else(|| "未命名文档".to_string());
-    let when = ago(meta.saved_at);
-    log::info!("发现崩溃副本：{what}（{when}）");
-    let restore = app
-        .dialog()
-        .message(format!(
-            "{what}\n\n上次退出时还有未保存的内容（{when}的副本）。\n要恢复吗？"
-        ))
-        .title("恢复未保存的内容")
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "恢复".to_string(),
-            "丢弃".to_string(),
-        ))
-        .blocking_show();
-    if !restore {
-        backup::discard(&app, window.label(), path.as_deref());
-        log::info!("用户丢弃了崩溃副本：{what}");
-        return Ok(None);
+    let label = window.label().to_string();
+    let pending = backup::pending_for_window(&app, &label);
+    let mut restored = Vec::new();
+    for (key, meta, text) in pending {
+        let what = meta
+            .path
+            .clone()
+            .unwrap_or_else(|| "未命名文档".to_string());
+        let when = ago(meta.saved_at);
+        log::info!("发现崩溃副本：{what}（{when}）");
+        let restore = app
+            .dialog()
+            .message(format!(
+                "{what}\n\n上次退出时还有未保存的内容（{when}的副本）。\n要恢复吗？"
+            ))
+            .title("恢复未保存的内容")
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "恢复".to_string(),
+                "丢弃".to_string(),
+            ))
+            .blocking_show();
+        let path = meta.path.as_deref().map(PathBuf::from);
+        if !restore {
+            backup::discard(&app, &key, path.as_deref());
+            log::info!("用户丢弃了崩溃副本：{what}");
+            continue;
+        }
+        // 每个恢复的副本放进自己的新标签；不打断启动窗口里已有的文档。
+        let session = Session::restored(&text, path.clone());
+        let snap = session.snapshot();
+        let doc_id = sessions.add(&label, session)?;
+        backup::discard(&app, &key, path.as_deref());
+        log::info!("已恢复崩溃副本：{what}（标签={doc_id}）");
+        restored.push(DocSnapshot {
+            doc_id,
+            snapshot: snap,
+        });
     }
-    let snap = session.restore(&text, path.clone());
-    backup::discard(&app, window.label(), path.as_deref());
-    log::info!("已恢复崩溃副本：{what}");
-    Ok(Some(snap))
+    Ok(restored)
 }
 
 /// 把「多久以前」说成人话。不引时间库：只需要粗粒度，误差不影响判断。
@@ -713,15 +982,16 @@ async fn reload_file(
     app: tauri::AppHandle,
     window: tauri::Window,
     sessions: tauri::State<'_, Sessions>,
+    doc_id: u64,
 ) -> Result<Option<Snapshot>, String> {
-    let session = session_of(window.label(), &sessions)?;
+    let session = session_of(window.label(), doc_id, &sessions)?;
     if session.watch_path().is_none() {
         return Err("当前文档尚未保存，没有可重新加载的磁盘内容".to_string());
     }
-    if !ask_discard(&app, &window, &sessions, "重新加载") {
+    if !ask_discard_session(&app, &session, "重新加载") {
         return Ok(None);
     }
-    log::info!("重新加载（窗口={}）", window.label());
+    log::info!("重新加载（窗口={} 标签={doc_id}）", window.label());
     session.reload_file()
 }
 
@@ -949,6 +1219,10 @@ fn menu_action(id: &str) -> Option<&'static str> {
         "save-as" => "save-as",
         "export-html" => "export-html",
         "new-file" => "new-file",
+        "new-tab" => "new-tab",
+        "close-tab" => "close-tab",
+        "next-tab" => "next-tab",
+        "prev-tab" => "prev-tab",
         "new-window" => "new-window",
         "settings" => "settings",
         "undo" => "undo",
@@ -1047,6 +1321,7 @@ fn build_native_menu(
 
     let file_menu = SubmenuBuilder::new(app, "文件")
         .item(&item("new-file", "新建")?)
+        .item(&item("new-tab", "新建标签页")?)
         .item(&item("new-window", "新建窗口")?)
         .item(&item("open-file", "打开文件…")?)
         .item(&item("open-folder", "打开文件夹…")?)
@@ -1060,6 +1335,7 @@ fn build_native_menu(
         .separator()
         .item(&item("settings", "偏好设置…")?)
         .separator()
+        .item(&item("close-tab", "关闭标签页")?)
         .close_window_with_text("关闭窗口")
         .build()?;
 
@@ -1122,6 +1398,9 @@ fn build_native_menu(
         .separator()
         .item(&item("doc-start", "文档开头")?)
         .item(&item("doc-end", "文档结尾")?)
+        .separator()
+        .item(&item("prev-tab", "上一个标签页")?)
+        .item(&item("next-tab", "下一个标签页")?)
         .build()?;
 
     let window_menu = SubmenuBuilder::new(app, "窗口")
@@ -1306,10 +1585,7 @@ fn main() {
                 // 会话缺失说明窗口正在销毁，直接放行，别拦成关不掉的窗口。
                 // 前端就绪后即使后端暂未标脏也要先走一遍前端：源码视图的去抖
                 // 编辑可能还在 textarea 里，只有同步之后才能可靠判断是否要问。
-                let dirty = app
-                    .state::<Sessions>()
-                    .get(window.label())
-                    .is_some_and(|session| session.is_dirty());
+                let dirty = app.state::<Sessions>().any_dirty(window.label());
                 let guards = app.state::<CloseGuards>();
                 if !should_hold_close(&guards, window.label(), dirty) {
                     return;
@@ -1357,6 +1633,7 @@ fn main() {
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
+            list_docs,
             snapshot,
             dispatch,
             recent_files,
@@ -1376,6 +1653,7 @@ fn main() {
             open_logs,
             open_backups,
             new_file,
+            close_tab,
             new_window,
             confirm_discard,
             close_guard_ready,
@@ -1463,19 +1741,81 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sessions_are_scoped_by_window_label() {
+    fn sessions_are_scoped_by_window_and_doc_id() {
         let sessions = Sessions::default();
         sessions.insert("main", Session::from_text("甲", None));
-        sessions.insert("doc-1", Session::from_text("乙", None));
+        sessions.insert("doc-1", Session::from_text("丁", None));
 
-        assert_eq!(sessions.get("main").unwrap().snapshot().source, "甲");
-        assert_eq!(sessions.get("doc-1").unwrap().snapshot().source, "乙");
-        assert!(sessions.get("doc-2").is_none(), "没登记的窗口不应拿到会话");
+        let second = sessions
+            .add("main", Session::from_text("乙", None))
+            .expect("追加标签");
+        let third = sessions
+            .add("main", Session::from_text("丙", None))
+            .expect("追加标签");
+        assert_eq!((second, third), (2, 3), "标签序号从 2 开始递增");
 
-        // 关掉一个窗口不能影响另一个
+        assert_eq!(sessions.get("main", 1).unwrap().snapshot().source, "甲");
+        assert_eq!(sessions.get("main", 2).unwrap().snapshot().source, "乙");
+        assert_eq!(sessions.get("main", 3).unwrap().snapshot().source, "丙");
+        assert_eq!(sessions.get("doc-1", 1).unwrap().snapshot().source, "丁");
+        assert!(
+            sessions.get("doc-1", 2).is_none(),
+            "别的窗口的标签号不能串到本窗口"
+        );
+        assert!(sessions.get("main", 99).is_none(), "不存在的标签拿不到会话");
+
+        // 标签级脏状态互不影响：关一个脏标签不影响另一个的确认
+        sessions.get("main", 2).unwrap().dispatch(Wire::InsertText {
+            text: "未保存".into(),
+        });
+        assert!(!sessions.get("main", 1).unwrap().is_dirty());
+        assert!(sessions.get("main", 2).unwrap().is_dirty());
+        assert!(sessions.any_dirty("main"), "窗口里只要有一个脏标签就要拦");
+        assert!(!sessions.any_dirty("doc-1"));
+
+        // 关掉一个标签不能影响同窗口与别的窗口
+        sessions.remove_doc("main", 2);
+        assert!(sessions.get("main", 2).is_none());
+        assert_eq!(sessions.count("main"), 2);
+        assert_eq!(sessions.get("main", 3).unwrap().snapshot().source, "丙");
+        assert_eq!(sessions.get("doc-1", 1).unwrap().snapshot().source, "丁");
+
+        // 关窗后整组标签一起消失
         sessions.remove("doc-1");
-        assert!(sessions.get("doc-1").is_none());
-        assert_eq!(sessions.get("main").unwrap().snapshot().source, "甲");
+        assert!(sessions.get("doc-1", 1).is_none());
+        assert_eq!(sessions.get("main", 1).unwrap().snapshot().source, "甲");
+    }
+
+    /// 同一个文件在窗口里已经开着时，按路径能找到那个标签，避免重复打开。
+    #[test]
+    fn open_documents_can_be_found_by_path_in_a_window() {
+        let sessions = Sessions::default();
+        sessions.insert("main", Session::from_text("甲", Some(PathBuf::from("C:/docs/a.md"))));
+        let id = sessions
+            .add(
+                "main",
+                Session::from_text("乙", Some(PathBuf::from("C:/docs/b.md"))),
+            )
+            .unwrap();
+
+        let (found_id, found) = sessions
+            .find_by_path("main", Path::new("c:\\docs\\B.MD"))
+            .expect("大小写与斜杠差异不应漏认");
+        assert_eq!(found_id, id);
+        assert_eq!(found.snapshot().source, "乙");
+        assert!(sessions.find_by_path("main", Path::new("C:/docs/c.md")).is_none());
+        assert!(
+            sessions.find_by_path("doc-1", Path::new("C:/docs/a.md")).is_none(),
+            "按窗口隔离：别的窗口开着同名文件不算"
+        );
+    }
+
+    #[test]
+    fn backup_keys_keep_doc_one_compatible_and_separate_other_tabs() {
+        assert_eq!(backup_key("main", 1), "main");
+        assert_eq!(backup_key("main", 2), "main--2");
+        assert_eq!(backup_key("doc-1", 12), "doc-1--12");
+        assert_ne!(backup_key("main", 2), backup_key("main", 3));
     }
 
     #[test]
