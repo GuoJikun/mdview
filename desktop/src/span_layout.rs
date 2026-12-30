@@ -36,6 +36,19 @@ struct TStyle {
     strike: bool,
     code: bool,
     link: bool,
+    /// 任务列表复选框符号：强制走符号字体，避免 ☑ 回退到彩色 emoji 字形
+    symbol: bool,
+}
+
+fn symbol_family() -> Family<'static> {
+    #[cfg(target_os = "windows")]
+    {
+        Family::Name("Segoe UI Symbol")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Family::SansSerif
+    }
 }
 
 #[derive(Clone)]
@@ -132,6 +145,7 @@ fn span_style(span: &Span) -> TStyle {
         code: s.code || matches!(span.kind, SpanKind::Code | SpanKind::Math { .. }),
         link: matches!(span.kind, SpanKind::Link)
             || (!matches!(span.kind, SpanKind::Image) && s.link.is_some()),
+        symbol: false,
     }
 }
 
@@ -158,7 +172,15 @@ fn build_inline(src: &str, spans: &[&Span], pal: &Palette) -> InlineOut {
             }
             SpanKind::TaskMarker { checked } => {
                 let label = if *checked { "☑ " } else { "☐ " };
-                out.push_whole(label, span.byte.clone(), TStyle::default(), Some(pal.muted));
+                out.push_whole(
+                    label,
+                    span.byte.clone(),
+                    TStyle {
+                        symbol: true,
+                        ..Default::default()
+                    },
+                    Some(pal.muted),
+                );
             }
             SpanKind::Break { .. } => {
                 out.push_whole("\n", span.byte.clone(), TStyle::default(), None);
@@ -228,7 +250,11 @@ fn attrs_for(
     pal: &Palette,
 ) -> Attrs<'static> {
     let mut a = Attrs::new()
-        .family(family_of(base.family))
+        .family(if style.symbol {
+            symbol_family()
+        } else {
+            family_of(base.family)
+        })
         .weight(if style.bold {
             Weight::BOLD
         } else {
@@ -509,7 +535,15 @@ fn build_list_inline(src: &str, block: &MdBlock, pal: &Palette) -> InlineOut {
             ),
             SpanKind::TaskMarker { checked } => {
                 let label = if *checked { "☑ " } else { "☐ " };
-                out.push_whole(label, span.byte.clone(), TStyle::default(), Some(pal.muted));
+                out.push_whole(
+                    label,
+                    span.byte.clone(),
+                    TStyle {
+                        symbol: true,
+                        ..Default::default()
+                    },
+                    Some(pal.muted),
+                );
             }
             SpanKind::Break { .. } => {
                 out.push_whole("\n", span.byte.clone(), TStyle::default(), None);
