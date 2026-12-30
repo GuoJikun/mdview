@@ -2,8 +2,8 @@
 
 use bytemuck::{Pod, Zeroable};
 use glyphon::{
-    Attrs, Buffer, Cache, Color as GColor, FontSystem, Metrics, Resolution, Shaping, SwashCache,
-    TextArea, TextAtlas, TextBounds, TextRenderer, Viewport,
+    Buffer, Cache, Color as GColor, FontSystem, Resolution, SwashCache, TextArea, TextAtlas,
+    TextBounds, TextRenderer, Viewport,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -1125,17 +1125,4 @@ pub fn render_offscreen(gpu: &mut Gpu, scene: &Scene) -> Vec<u8> {
 pub fn save_png(path: &str, rgba: &[u8], width: u32, height: u32) -> Result<(), String> {
     image::save_buffer(path, rgba, width, height, image::ColorType::Rgba8)
         .map_err(|e| e.to_string())
-}
-
-/// 创建 cosmic-text 空 Buffer 的便捷函数（供 doc 布局使用）。
-pub fn new_buffer(font_system: &mut FontSystem, size: f32, line_height: f32) -> Buffer {
-    Buffer::new(font_system, Metrics::new(size, line_height))
-}
-
-pub fn _unused_attrs() -> Attrs<'static> {
-    Attrs::new().family(glyphon::Family::SansSerif)
-}
-
-pub fn _unused_shaping(_b: &mut Buffer, _fs: &mut FontSystem) {
-    let _ = Shaping::Advanced;
 }

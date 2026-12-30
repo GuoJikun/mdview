@@ -15,14 +15,6 @@ impl Rgba {
     pub fn with_a(self, a: f32) -> Self {
         Self { a, ..self }
     }
-    pub fn mix(self, other: Rgba, t: f32) -> Rgba {
-        Rgba {
-            r: self.r + (other.r - self.r) * t,
-            g: self.g + (other.g - self.g) * t,
-            b: self.b + (other.b - self.b) * t,
-            a: self.a + (other.a - self.a) * t,
-        }
-    }
     pub fn to_array(self) -> [f32; 4] {
         [self.r, self.g, self.b, self.a]
     }
@@ -57,14 +49,12 @@ pub fn white() -> Rgba {
 
 #[derive(Clone, Copy)]
 pub struct Palette {
-    pub dark: bool,
     pub bg: Rgba,
     pub fg: Rgba,
     pub muted: Rgba,
     pub faint: Rgba,
     pub border: Rgba,
     pub code_bg: Rgba,
-    pub inline_code_bg: Rgba,
     pub quote_border: Rgba,
     pub link: Rgba,
     pub rule: Rgba,
@@ -73,7 +63,6 @@ pub struct Palette {
     pub toast_bg: Rgba,
     pub toast_fg: Rgba,
     pub outline_bg: Rgba,
-    pub outline_hover: Rgba,
     pub outline_active_bg: Rgba,
     pub outline_active_fg: Rgba,
     pub outline_border: Rgba,
@@ -86,14 +75,10 @@ pub struct Palette {
     pub icon: Rgba,
     pub accent: Rgba,
     pub accent_soft: Rgba,
-    pub hover: Rgba,
-    pub press: Rgba,
     pub danger: Rgba,
     pub tile_border: Rgba,
-    pub tb_close_hover: Rgba,
     pub find_hit: Rgba,
     pub find_current: Rgba,
-    pub shadow: Rgba,
     pub syn_keyword: Rgba,
     pub syn_string: Rgba,
     pub syn_comment: Rgba,
@@ -104,14 +89,12 @@ impl Palette {
     pub fn new(dark: bool) -> Self {
         if dark {
             Palette {
-                dark,
                 bg: hex(0x0d1117),
                 fg: hex(0xe6edf3),
                 muted: hex(0x8b949e),
                 faint: hex(0x6e7681),
                 border: hex(0x30363d),
                 code_bg: hex(0x161b22),
-                inline_code_bg: hex(0x21262d),
                 quote_border: hex(0x3d444d),
                 link: hex(0x58a6ff),
                 rule: hex(0x484f58),
@@ -120,7 +103,6 @@ impl Palette {
                 toast_bg: hexa(0x30363d, 0.95),
                 toast_fg: hex(0xe6edf3),
                 outline_bg: hex(0x161b22),
-                outline_hover: hex(0x21262d),
                 outline_active_bg: hexa(0x1f6feb, 0.20),
                 outline_active_fg: hex(0x58a6ff),
                 outline_border: hex(0x30363d),
@@ -133,14 +115,10 @@ impl Palette {
                 icon: hex(0xd3d3d9),
                 accent: hex(0x0a84ff),
                 accent_soft: hexa(0x0a84ff, 0.20),
-                hover: hexa(0xffffff, 0.07),
-                press: hexa(0xffffff, 0.13),
                 danger: hex(0xff6961),
                 tile_border: hexa(0xffffff, 0.07),
-                tb_close_hover: hex(0xc42b1c),
                 find_hit: hexa(0xd29922, 0.38),
                 find_current: hexa(0xffa657, 0.55),
-                shadow: hexa(0x000000, 0.45),
                 syn_keyword: hex(0xff7b72),
                 syn_string: hex(0xa5d6ff),
                 syn_comment: hex(0x8b949e),
@@ -148,14 +126,12 @@ impl Palette {
             }
         } else {
             Palette {
-                dark,
                 bg: hex(0xffffff),
                 fg: hex(0x1f2328),
                 muted: hex(0x57606a),
                 faint: hex(0x8b949e),
                 border: hex(0xeaecef),
                 code_bg: hex(0xf6f8fa),
-                inline_code_bg: hex(0xeff1f3),
                 quote_border: hex(0xdfe2e5),
                 link: hex(0x0969da),
                 rule: hex(0xd0d7de),
@@ -164,7 +140,6 @@ impl Palette {
                 toast_bg: hexa(0x1f2328, 0.90),
                 toast_fg: hex(0xffffff),
                 outline_bg: hex(0xf6f8fa),
-                outline_hover: hex(0xeaeef2),
                 outline_active_bg: hex(0xddf4ff),
                 outline_active_fg: hex(0x0969da),
                 outline_border: hex(0xd0d7de),
@@ -177,14 +152,10 @@ impl Palette {
                 icon: hex(0x48484c),
                 accent: hex(0x0a7cff),
                 accent_soft: hexa(0x0a7cff, 0.13),
-                hover: hexa(0x000000, 0.055),
-                press: hexa(0x000000, 0.10),
                 danger: hex(0xe5484d),
                 tile_border: hexa(0x000000, 0.07),
-                tb_close_hover: hex(0xc42b1c),
                 find_hit: hexa(0xffc400, 0.35),
                 find_current: hexa(0xff8c00, 0.55),
-                shadow: hexa(0x000000, 0.18),
                 syn_keyword: hex(0xcf222e),
                 syn_string: hex(0x0a3069),
                 syn_comment: hex(0x6e7781),

@@ -90,33 +90,6 @@ fn block_at(text: &str, pos: usize) -> Option<Block> {
         .or_else(|| blocks.last().cloned())
 }
 
-/// 选区是否跨越了块边界。
-pub fn crosses_block(text: &str, start: usize, end: usize) -> bool {
-    if end <= start {
-        return false;
-    }
-    let blocks = parse_blocks(text);
-    let bi = |pos: usize| {
-        blocks
-            .iter()
-            .position(|b| pos >= b.start && pos <= b.end)
-            .unwrap_or(0)
-    };
-    bi(start) != bi(end - 1)
-}
-
-/// 选区是否跨表格单元格（表格内包含竖线或换行）。
-pub fn selection_crosses_table(text: &str, start: usize, end: usize) -> bool {
-    let Some(block) = block_at(text, start) else {
-        return false;
-    };
-    if block.kind != BlockKind::Table {
-        return false;
-    }
-    let slice = &text[start.min(text.len())..end.min(text.len())];
-    slice.contains('\n') || slice.contains('|')
-}
-
 // ---- 列表 / 引用 / 表格行识别 ----------------------------------------------
 
 #[derive(Clone, Copy, Debug)]
@@ -656,17 +629,10 @@ pub fn is_wrapped(before: &str, after: &str, prefix: &str, suffix: &str) -> bool
     true
 }
 
-/// 当前行是否含列表/引用前缀（无选区按 Tab 时决定缩进哪里）。
-pub fn line_prefix_kind(line: &str) -> bool {
-    list_marker_info(line).is_some() || quote_prefix_len(line).is_some()
-}
-
 // ---- 表格编辑 --------------------------------------------------------------
 
 #[derive(Clone, Debug)]
 pub struct TableCtx {
-    pub content_start: usize,
-    pub content_end: usize,
     /// 表格块内每行的绝对范围（不含换行）
     pub lines: Vec<(usize, usize)>,
     /// 光标所在行索引（0 表头 / 1 分隔行 / 2+ 数据行）
@@ -712,11 +678,6 @@ fn table_line_cells_local(line: &str) -> Vec<(usize, usize)> {
         i += 1;
     }
     cells
-}
-
-/// 光标是否位于「独立成段的图片」块里。
-pub fn in_image_block(text: &str, pos: usize) -> bool {
-    crate::doc::image_block_at(text, pos).is_some()
 }
 
 /// 原子删除整段图片（连同相邻的一个空行）；返回 (新文本, 新光标)。
@@ -806,8 +767,6 @@ pub fn table_ctx(text: &str, caret: usize) -> Option<TableCtx> {
         .unwrap_or(1)
         .max(1);
     Some(TableCtx {
-        content_start: cs,
-        content_end: ce,
         lines,
         row_line,
         col,

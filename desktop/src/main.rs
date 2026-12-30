@@ -17,7 +17,6 @@ mod render;
 mod span_layout;
 mod theme;
 
-use std::collections::HashSet;
 use std::fs;
 use std::io::Write;
 use std::ops::Range;
@@ -26,22 +25,19 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use doc::{
-    BlockKind, DocLayout, FontKind, InlineStyle, LayoutConfig, build_layout, hit_buffer_disp,
-    map_disp_range_to_src, map_disp_to_src, parse_blocks, render_inline,
+    BlockKind, DocLayout, FontKind, hit_buffer_disp, map_disp_range_to_src, map_disp_to_src,
 };
 use encoding_rs::GB18030;
-use glyphon::{
-    Attrs, Buffer, Color as GColor, Family, FontSystem, Metrics, Shaping, Style, Weight, Wrap,
-};
+use glyphon::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Weight, Wrap};
 use mdview_app::{AppState, Effect, FileStore, InlineKind, InsertKind, Message, ViewMode};
 use regex::RegexBuilder;
 use render::{
-    Gpu, LAYER_BASE, LAYER_MODAL, LAYER_POPUP, Scene, TextDraw, WindowGpu, create_headless_gpu,
+    LAYER_BASE, LAYER_MODAL, LAYER_POPUP, Scene, TextDraw, WindowGpu, create_headless_gpu,
     create_window_gpu, render_offscreen, save_png,
 };
 use theme::{Palette, Rgba, gc, hex, hexa, white};
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition};
+use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
@@ -1252,14 +1248,6 @@ impl State {
     }
 }
 
-fn active_block_at(text: &str, caret: usize) -> Option<usize> {
-    let blocks = parse_blocks(text);
-    blocks
-        .iter()
-        .position(|b| caret >= b.start && caret <= b.end)
-        .or_else(|| blocks.len().checked_sub(1))
-}
-
 fn same_path(a: &Path, b: &Path) -> bool {
     a.to_string_lossy().replace('\\', "/").to_lowercase()
         == b.to_string_lossy().replace('\\', "/").to_lowercase()
@@ -1271,12 +1259,9 @@ struct Geom {
     h: f32,
     title_h: f32,
     tabs_h: f32,
-    status_h: f32,
     body_top: f32,
     body_bottom: f32,
     sidebar_w: f32,
-    avail_w: f32,
-    col_w: f32,
     doc_x: f32,
     doc_top: f32,
     content_w: f32,
@@ -1313,12 +1298,9 @@ fn geom(s: &State, w: f32, h: f32) -> Geom {
         h,
         title_h: TITLE_H,
         tabs_h,
-        status_h,
         body_top,
         body_bottom,
         sidebar_w,
-        avail_w,
-        col_w,
         doc_x,
         doc_top,
         content_w,
@@ -1714,30 +1696,6 @@ impl<'a> Painter<'a> {
         )
     }
 
-    fn mono(
-        &mut self,
-        layer: usize,
-        text: &str,
-        x: f32,
-        y: f32,
-        size: f32,
-        weight: Weight,
-        color: Rgba,
-        clip: Option<[f32; 4]>,
-    ) -> f32 {
-        self.text_at(
-            layer,
-            text,
-            x,
-            y,
-            size,
-            weight,
-            color,
-            Family::Monospace,
-            clip,
-        )
-    }
-
     fn measure(&mut self, text: &str, size: f32, weight: Weight, family: Family<'static>) -> f32 {
         if text.is_empty() {
             return 0.0;
@@ -1973,10 +1931,9 @@ fn paint_scene(s: &State, fs: &mut FontSystem) -> (Scene, UiHits) {
                 Family::SansSerif,
                 Some([tx, y0, (w - 40.0).max(10.0), g.tabs_h]),
             );
-            let mut dx = tx + 12.0 + tw + 6.0;
+            let dx = tx + 12.0 + tw + 6.0;
             if doc.dirty() {
                 p.rrect(LAYER_BASE, dx, y0 + 14.0, 6.0, 6.0, 3.0, p.pal.accent);
-                dx += 6.0;
             }
             let close_r = Rect::new(tx + w - 24.0, y0 + 8.0, 18.0, 18.0);
             if active {
@@ -2216,7 +2173,7 @@ fn paint_scene(s: &State, fs: &mut FontSystem) -> (Scene, UiHits) {
         let cursor_idx = s.match_cursor.min(find_ranges.len().saturating_sub(1));
 
         // block decorations + selection/find/caret
-        for (bi, block) in lay.blocks.iter().enumerate() {
+        for block in &lay.blocks {
             let sy = origin_y + block.y;
             let sx = g.doc_x + block.x;
             if !rect_intersects([sx, sy, block.width, block.height], doc_clip) {
@@ -4269,37 +4226,6 @@ fn paint_dialog(p: &mut Painter<'_>, s: &State, g: &Geom, kind: DialogKind, hits
     }
 }
 
-fn block_stats(text: &str, caret: usize) -> (String, ()) {
-    let mut blocks = 0usize;
-    let mut caret_block = 0usize;
-    let mut in_block = false;
-    let mut offset = 0usize;
-    let mut found = false;
-    for raw in text.split_inclusive('\n') {
-        let line = raw.trim_end_matches(['\r', '\n']);
-        let empty = line.trim().is_empty();
-        if !empty {
-            if !in_block {
-                blocks += 1;
-                in_block = true;
-            }
-            if !found && caret <= offset + raw.len() {
-                caret_block = blocks.saturating_sub(1);
-                found = true;
-            }
-        } else {
-            in_block = false;
-        }
-        offset += raw.len();
-    }
-    let s = if blocks == 0 {
-        "-".to_string()
-    } else {
-        format!("{}/{}", caret_block.min(blocks - 1) + 1, blocks)
-    };
-    (s, ())
-}
-
 fn column_at(text: &str, caret: usize) -> usize {
     let caret = caret.min(text.len());
     let line_start = text[..caret].rfind('\n').map(|i| i + 1).unwrap_or(0);
@@ -4890,19 +4816,6 @@ impl State {
             doc.clamp();
         }
         self.scroll_to_caret = true;
-    }
-    /// 光标是否落在「已渲染出来的图片块」里（只有真正解析到图片文件的块才按原子处理；
-    /// 路径失效退回 alt 文本的块仍然可以照常编辑源码）。
-    fn image_atom_focus(&self) -> Option<Range<usize>> {
-        if self.mode != Mode::Wysiwyg || self.doc().has_selection() {
-            return None;
-        }
-        let focus = self.doc().focus;
-        let lay = self.layout.as_ref()?;
-        lay.images
-            .iter()
-            .find(|img| focus >= img.block_start && focus <= img.block_end)
-            .map(|img| img.block_start..img.block_end)
     }
     /// 插入图片：选中的图片复制到文档同级 `assets/` 再写相对路径；重名自动改名，未保存的文档退回绝对路径。
     fn insert_image_dialog(&mut self) {
@@ -6498,6 +6411,7 @@ impl WindowApp {
 
 impl ApplicationHandler<AppEvent> for WindowApp {
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: AppEvent) {
+        let _ = _event_loop;
         match event {
             AppEvent::ToastExpired(token) => {
                 if token == self.state.toast_gen && !self.state.toast.is_empty() {
@@ -6553,7 +6467,7 @@ impl ApplicationHandler<AppEvent> for WindowApp {
 
     fn window_event(
         &mut self,
-        event_loop: &ActiveEventLoop,
+        _event_loop: &ActiveEventLoop,
         _window_id: WindowId,
         event: WindowEvent,
     ) {
@@ -7258,13 +7172,38 @@ fn run_selftest() -> Result<(), String> {
         {
             return Err(format!("table insert col failed: {added_col}").into());
         }
-        // 代码块着色：关键字 / 字符串 / 注释 / 数字分色，未知语言不着色
-        let pal = Palette::new(false);
-        let toks = doc::highlight_code("fn main() { let x = \"s\"; // c\n 1 }", "rust", &pal);
-        if toks.len() < 4 || !toks.iter().any(|(r, _)| r.end - r.start == 2) {
+        // 代码块着色：token 来自 mdview-markdown，未知语言无 token
+        let mut st = State::new();
+        st.docs[0] = Doc::from_text(
+            1,
+            None,
+            "```rust\nfn main() { let x = \"s\"; // c\n 1 }\n```".into(),
+            Enc::Utf8,
+        );
+        let toks: Vec<_> = st.docs[0]
+            .app
+            .parsed
+            .blocks
+            .iter()
+            .flat_map(|b| b.tokens.iter())
+            .collect();
+        if toks.len() < 4 {
             return Err("code highlight failed".into());
         }
-        if !doc::highlight_code("plain text", "unknown-lang", &pal).is_empty() {
+        let mut st2 = State::new();
+        st2.docs[0] = Doc::from_text(
+            1,
+            None,
+            "```unknown-lang\nplain text\n```".into(),
+            Enc::Utf8,
+        );
+        if st2.docs[0]
+            .app
+            .parsed
+            .blocks
+            .iter()
+            .any(|b| !b.tokens.is_empty())
+        {
             return Err("unknown lang should not highlight".into());
         }
         // 独立成段的图片：布局占位 + GPU 纹理绘制（离屏渲染后采样像素应为红色）

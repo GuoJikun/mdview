@@ -388,7 +388,7 @@ fn push_text_item(
     fallback_h: f32,
     map: Vec<MapSeg>,
     line_starts: Vec<usize>,
-    font_size: f32,
+    _font_size: f32,
     line_height: f32,
 ) -> usize {
     let height = buffer_height(&buf, fallback_h);
@@ -402,7 +402,6 @@ fn push_text_item(
         height,
         map,
         line_starts,
-        font_size,
         line_height,
     });
     idx
@@ -605,7 +604,6 @@ pub fn build_layout(
             width,
             height: h,
             texts: ti..ti + 1,
-            active: true,
             decor: BlockDecor::None,
         });
         return DocLayout {
@@ -616,7 +614,6 @@ pub fn build_layout(
             outline,
             images: Vec::new(),
             empty: src.is_empty(),
-            content_width: width,
         };
     }
 
@@ -667,7 +664,6 @@ pub fn build_layout(
                         width,
                         height: h + 8.0,
                         texts: text_start..text_start,
-                        active: false,
                         decor: BlockDecor::None,
                     });
                     outline_for_block(&mut outline, parsed, bi, block_y);
@@ -754,7 +750,6 @@ pub fn build_layout(
                     width,
                     height: 22.0,
                     texts: text_start..text_start,
-                    active: false,
                     decor: BlockDecor::Hr,
                 });
                 outline_for_block(&mut outline, parsed, bi, block_y);
@@ -831,7 +826,6 @@ pub fn build_layout(
             width: block_width,
             height: block_height,
             texts: text_start..texts.len(),
-            active: false,
             decor,
         });
         outline_for_block(&mut outline, parsed, bi, block_y);
@@ -846,7 +840,6 @@ pub fn build_layout(
         outline,
         images: placed_images,
         empty,
-        content_width: width,
     }
 }
 
@@ -857,7 +850,6 @@ fn outline_for_block(outline: &mut Vec<Heading>, parsed: &ParseResult, bi: usize
             outline.push(Heading {
                 level: item.level,
                 title: item.title.clone(),
-                block_index: bi,
                 y: block_y,
             });
         }
