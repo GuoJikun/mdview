@@ -23,7 +23,8 @@ pub struct ShapeInst {
     /// 线性 RGBA
     pub color: [f32; 4],
     pub radius: f32,
-    pub _pad: f32,
+    /// 绕矩形中心旋转的弧度（用于画斜线 / 线条图标）
+    pub rotation: f32,
 }
 
 impl ShapeInst {
@@ -32,7 +33,7 @@ impl ShapeInst {
             rect,
             color,
             radius,
-            _pad: 0.0,
+            rotation: 0.0,
         }
     }
 }
@@ -143,6 +144,43 @@ impl Scene {
         );
     }
 
+    /// 画一条圆头线段（逻辑坐标）；内部转成旋转的细长圆角矩形。
+    pub fn line(
+        &mut self,
+        layer: usize,
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+        width: f32,
+        color: [f32; 4],
+    ) {
+        if width <= 0.0 || color[3] <= 0.0 {
+            return;
+        }
+        let s = self.scale;
+        let ax = x1 * s;
+        let ay = y1 * s;
+        let bx = x2 * s;
+        let by = y2 * s;
+        let dx = bx - ax;
+        let dy = by - ay;
+        let len = (dx * dx + dy * dy).sqrt();
+        let w = width * s;
+        if len <= 0.0 {
+            return;
+        }
+        let cx = (ax + bx) * 0.5;
+        let cy = (ay + by) * 0.5;
+        let angle = dy.atan2(dx);
+        self.layers[layer].shapes.push(ShapeInst {
+            rect: [cx - len * 0.5, cy - w * 0.5, len, w],
+            color,
+            radius: w * 0.5,
+            rotation: angle,
+        });
+    }
+
     pub fn text(&mut self, layer: usize, draw: TextDraw) {
         self.layers[layer].texts.push(draw);
     }
@@ -180,7 +218,7 @@ struct Inst {
     @location(0) rect: vec4<f32>,
     @location(1) color: vec4<f32>,
     @location(2) radius: f32,
-    @location(3) _pad: f32,
+    @location(3) rotation: f32,
 };
 
 struct VOut {
@@ -198,14 +236,19 @@ fn vs(@builtin(vertex_index) vi: u32, inst: Inst) -> VOut {
         vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
     );
     let c = corners[vi];
-    let pos = inst.rect.xy + c * inst.rect.zw;
+    let local = (c - vec2<f32>(0.5, 0.5)) * inst.rect.zw;
+    let cs = cos(inst.rotation);
+    let sn = sin(inst.rotation);
+    let rot = vec2<f32>(local.x * cs - local.y * sn, local.x * sn + local.y * cs);
+    let center = inst.rect.xy + inst.rect.zw * 0.5;
+    let pos = center + rot;
     let ndc = vec2<f32>(
         pos.x / globals.resolution.x * 2.0 - 1.0,
         1.0 - pos.y / globals.resolution.y * 2.0,
     );
     var o: VOut;
     o.pos = vec4<f32>(ndc, 0.0, 1.0);
-    o.local = (c - vec2<f32>(0.5, 0.5)) * inst.rect.zw;
+    o.local = local;
     o.half = inst.rect.zw * 0.5;
     o.color = inst.color;
     o.radius = inst.radius;

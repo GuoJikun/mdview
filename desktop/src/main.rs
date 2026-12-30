@@ -1605,6 +1605,10 @@ impl<'a> Painter<'a> {
     fn rect(&mut self, layer: usize, x: f32, y: f32, w: f32, h: f32, c: Rgba) {
         self.scene.rect(layer, x, y, w, h, c.to_array());
     }
+    #[allow(clippy::too_many_arguments)]
+    fn line(&mut self, layer: usize, x1: f32, y1: f32, x2: f32, y2: f32, width: f32, c: Rgba) {
+        self.scene.line(layer, x1, y1, x2, y2, width, c.to_array());
+    }
     fn rrect(&mut self, layer: usize, x: f32, y: f32, w: f32, h: f32, radius: f32, c: Rgba) {
         self.scene
             .rounded_rect(layer, x, y, w, h, radius, c.to_array());
@@ -1902,20 +1906,28 @@ fn paint_scene(s: &State, fs: &mut FontSystem) -> (Scene, UiHits) {
         p.pal.text,
         p.pal.chrome,
     );
-    // close X
-    let cx = close_r.x + 23.0;
+    // close X：与最小化 / 最大化同尺寸的 13×13 线条图标，不再用字号偏大的文字字形
+    let cx = close_r.x + 16.0 + 6.5;
     let cy = 15.0;
     let xcol = p.pal.text;
-    p.text_center_y(
+    let half = 6.5;
+    p.line(
         LAYER_BASE,
-        "×",
-        cx - 4.5,
-        cy - 2.0,
-        18.0,
-        Weight::NORMAL,
+        cx - half,
+        cy - half,
+        cx + half,
+        cy + half,
+        1.4,
         xcol,
-        Family::SansSerif,
-        None,
+    );
+    p.line(
+        LAYER_BASE,
+        cx - half,
+        cy + half,
+        cx + half,
+        cy - half,
+        1.4,
+        xcol,
     );
     hits.tb_min = min_r;
     hits.tb_max = max_r;
