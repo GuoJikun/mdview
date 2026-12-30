@@ -6,17 +6,17 @@
 use std::{env, fs, process};
 
 use log::{error, info, warn};
-use mdview_app::{
+use app::{
     AppState, CollectingSink, Effect, InMemoryFileStore, Message, RenderSink, ViewMode,
 };
-use mdview_core::Document;
-use mdview_markdown::{Block, BlockKind, DocumentLayout, MarkdownParser, ParseResult};
+use core::Document;
+use markdown::{Block, BlockKind, DocumentLayout, MarkdownParser, ParseResult};
 
 const DEMO: &str = "# 标题\n\n你好 **world**\n\n```rust\nfn main() {}\n```\n";
 
 fn main() {
     // 日志目录固定在可执行文件同级，装到只读目录时会回落到 LOCALAPPDATA
-    let log_dir = mdview_app::init_logging_default().ok();
+    let log_dir = app::init_logging_default().ok();
     let args: Vec<String> = env::args().skip(1).collect();
     info!(
         "启动 mdview v{} args={args:?} 日志目录={}",
@@ -286,7 +286,7 @@ fn run_demo() {
 
 /// 生成可交互的投影页，用浏览器核对停靠点与光标位置。
 fn write_preview(path: &str, content: &str) {
-    let html = mdview_markdown::preview_html(content);
+    let html = markdown::preview_html(content);
     let out = std::path::Path::new(path).with_extension("preview.html");
     match fs::write(&out, html) {
         Ok(()) => {

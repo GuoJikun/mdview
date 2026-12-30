@@ -1,9 +1,9 @@
 [package]
-name = "mdview-markdown"
+name = "core"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-pulldown-cmark = { workspace = true }
+ropey = { workspace = true }

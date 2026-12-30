@@ -1,5 +1,5 @@
 [package]
-name = "mdview-cli"
+name = "cli"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,7 +10,7 @@ name = "mdview"
 path = "src/main.rs"
 
 [dependencies]
-mdview-core = { workspace = true }
-mdview-markdown = { workspace = true }
-mdview-app = { workspace = true }
+core = { workspace = true }
+markdown = { workspace = true }
+app = { workspace = true }
 log = { workspace = true }

@@ -6,9 +6,9 @@
 mod ports;
 mod state;
 
-pub use mdview_support::{AppError, LogConfig, init_logging, init_logging_default, logging};
 pub use ports::{
     CollectingSink, FileStore, Fingerprint, InMemoryFileStore, NotifyWatcher, RenderFrame,
     RenderSink, StdFileStore, Watcher,
 };
 pub use state::{AppState, Effect, InlineKind, InsertKind, Message, ViewMode};
+pub use support::{AppError, LogConfig, init_logging, init_logging_default, logging};

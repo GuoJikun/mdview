@@ -10,15 +10,15 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use mdview_app::{
+use app::{
     AppState, Effect, FileStore, InlineKind, InsertKind, Message, StdFileStore, ViewMode,
 };
-use mdview_markdown::{BlockFrame, mime_for, resolve_local};
+use markdown::{BlockFrame, mime_for, resolve_local};
 use serde::{Deserialize, Serialize};
 
 /// 前端发来的消息。
 ///
-/// 刻意不复用 `mdview_app::Message`：内核语义不该为了序列化去背上 serde 依赖，
+/// 刻意不复用 `app::Message`：内核语义不该为了序列化去背上 serde 依赖，
 /// 这层只负责翻译。`kind` 字段与 `src/editor/editor.ts` 里的一一对应。
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -435,7 +435,7 @@ impl Session {
 
     /// 把图片 URL 解析为当前文档目录内的文件，并给出 MIME 类型。
     ///
-    /// 沙箱在 `mdview_markdown::resolve_local` 里做；这里只负责提供基准目录。
+    /// 沙箱在 `markdown::resolve_local` 里做；这里只负责提供基准目录。
     /// 未保存的文档退到进程工作目录，行为仍然可预期。
     pub fn resolve_image(&self, url: &str) -> Option<(PathBuf, &'static str)> {
         let app = self.state.lock().ok()?;
@@ -517,7 +517,7 @@ impl Session {
                 Effect::Clipboard { text } => {
                     // 复制出去的是源码；富文本目标需要 HTML，就地按同一份源码重渲染
                     reply.clipboard_html = Some(
-                        mdview_markdown::MarkdownParser::gfm()
+                        markdown::MarkdownParser::gfm()
                             .parse(&text)
                             .to_html(&text),
                     );

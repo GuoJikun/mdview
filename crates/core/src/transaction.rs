@@ -1,18 +1,35 @@
+use std::fmt;
 use std::ops::Range;
 
 use crate::document::Revision;
 
-#[derive(Debug, thiserror::Error)]
+// 包名是 `core`，会遮蔽 sysroot 的 `core` crate（`thiserror` 展开 `core::fmt` 会解析到本 crate），
+// 所以错误类型手写 Display / Error，不用派生宏。
+#[derive(Debug)]
 pub enum CoreError {
-    #[error("invalid char range {start}..{end}, document length is {len}")]
     InvalidRange {
         start: usize,
         end: usize,
         len: usize,
     },
-    #[error("empty transaction")]
     NoOp,
 }
+
+impl fmt::Display for CoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CoreError::InvalidRange { start, end, len } => {
+                write!(
+                    f,
+                    "invalid char range {start}..{end}, document length is {len}"
+                )
+            }
+            CoreError::NoOp => f.write_str("empty transaction"),
+        }
+    }
+}
+
+impl std::error::Error for CoreError {}
 
 /// 一次可逆的文本变更。`span` 与所有长度均为 char index。
 #[derive(Debug, Clone, PartialEq, Eq)]

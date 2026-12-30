@@ -1,13 +1,13 @@
 [package]
-name = "mdview-app"
+name = "app"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-mdview-core = { workspace = true }
-mdview-markdown = { workspace = true }
-mdview-support = { workspace = true }
+core = { workspace = true }
+markdown = { workspace = true }
+support = { workspace = true }
 log = { workspace = true }
 notify = { workspace = true }

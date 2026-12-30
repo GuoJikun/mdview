@@ -428,7 +428,7 @@ fn search_dir(
         let Ok(bytes) = std::fs::read(&path) else {
             continue;
         };
-        let (text, _) = mdview_support::text::decode(&bytes);
+        let (text, _) = support::text::decode(&bytes);
         result.files_scanned += 1;
         let path_string = path.to_string_lossy().into_owned();
         let mut offset = 0usize;
@@ -675,9 +675,9 @@ mod tests {
         std::fs::write(dir.join(".隐藏.md"), "关键词不应被搜到").unwrap();
         std::fs::write(dir.join("图.png"), "关键词".as_bytes()).unwrap();
         // GBK 文件：按与打开同一套规则解码后再搜
-        let gbk = mdview_support::text::encode(
+        let gbk = support::text::encode(
             "关键词GBK",
-            mdview_support::TextEncoding::Gb18030,
+            support::TextEncoding::Gb18030,
         );
         std::fs::write(dir.join("旧.md"), &gbk).unwrap();
 

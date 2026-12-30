@@ -32,7 +32,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use mdview_app::Watcher;
+use app::Watcher;
 use session::{Reply, Session, Snapshot, Wire};
 use tauri::{DragDropEvent, Emitter, Manager, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
@@ -292,7 +292,7 @@ struct CloseTabResult {
 /// `NotifyWatcher`；路径变了就重建（NotifyWatcher 绑定构造时的路径）。
 /// 事件只发给对应窗口，不能广播——否则 B 窗口会提示 A 文件被改了。
 fn watch_loop(app: tauri::AppHandle, sessions: Sessions) {
-    let mut active: HashMap<(String, u64), (PathBuf, mdview_app::NotifyWatcher)> = HashMap::new();
+    let mut active: HashMap<(String, u64), (PathBuf, app::NotifyWatcher)> = HashMap::new();
     loop {
         let entries = sessions.entries();
         let alive: std::collections::HashSet<(String, u64)> = entries
@@ -309,7 +309,7 @@ fn watch_loop(app: tauri::AppHandle, sessions: Sessions) {
             if !unchanged {
                 active.remove(&key);
                 if let Some(path) = target {
-                    match mdview_app::NotifyWatcher::new(&path) {
+                    match app::NotifyWatcher::new(&path) {
                         Ok(watcher) => {
                             log::info!(
                                 "窗口 {label} 标签 {doc_id} 启动外部修改监听：{}",
@@ -1046,7 +1046,7 @@ async fn export_html(
         .into_path()
         .map_err(|_| "选中的路径无效".to_string())?;
 
-    let parsed = mdview_markdown::MarkdownParser::gfm().parse(&text);
+    let parsed = markdown::MarkdownParser::gfm().parse(&text);
     let html = parsed.to_html(&text);
     let body = export::inline_images(&html, |url| image_data_url(&session, url));
     std::fs::write(&target, export::page(&stem, &body))
@@ -1671,7 +1671,7 @@ fn main() {
         }
     }
 
-    let log_dir = mdview_app::init_logging_default().ok();
+    let log_dir = app::init_logging_default().ok();
     log::info!(
         "启动 mdview-desktop v{} 日志目录={}{}",
         env!("CARGO_PKG_VERSION"),
@@ -2171,7 +2171,7 @@ mod tests {
             Some(dir.join("doc.md")),
         );
         let (text, _, _) = session.backup_payload();
-        let html = mdview_markdown::MarkdownParser::gfm()
+        let html = markdown::MarkdownParser::gfm()
             .parse(&text)
             .to_html(&text);
         let body = export::inline_images(&html, |url| image_data_url(&session, url));

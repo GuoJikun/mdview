@@ -11,9 +11,9 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 base64 = "0.23"
 log = { workspace = true }
-mdview-app = { workspace = true }
-mdview-markdown = { workspace = true }
-mdview-support = { workspace = true }
+app = { workspace = true }
+markdown = { workspace = true }
+support = { workspace = true }
 # 更新说明（Release 正文）的 Markdown → HTML 渲染。
 pulldown-cmark = { workspace = true }
 serde = { version = "1", features = ["derive"] }

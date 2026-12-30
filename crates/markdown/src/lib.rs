@@ -7,7 +7,7 @@
 //! - `hidden`：被折叠的标记区间，由「块区间 − 片段区间」差集得出。
 //!
 //! 本层所有 `span` / `byte` 一律为 **byte offset**（与 pulldown-cmark 的
-//! `into_offset_iter` 一致）。进入 mdview-core 或编辑器光标前必须换算为 char
+//! `into_offset_iter` 一致）。进入 core 或编辑器光标前必须换算为 char
 //! index——`&str[非字符边界]` 会直接 panic，中文文档的坐标错位都出在这里。
 
 mod asset;

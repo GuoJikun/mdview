@@ -18,6 +18,5 @@ rfd = { version = "0.16", default-features = false }
 encoding_rs = "0.8"
 regex = "1"
 pulldown-cmark = "0.13"
-mdview-core = { workspace = true }
-mdview-markdown = { workspace = true }
-mdview-app = { workspace = true }
+markdown = { workspace = true }
+app = { workspace = true }

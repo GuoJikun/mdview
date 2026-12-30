@@ -103,7 +103,7 @@ fn reveal_target(target: &std::path::Path) -> Result<(), String> {
 /// Windows：直接调 `ShellExecuteW`。
 ///
 /// 不引 `tauri-plugin-opener`：本项目已经用裸 Win32 做过原子替换（见
-/// `mdview-app::ports`），一个 API 调用不值得多一个依赖与一份权限配置。
+/// `app::ports`），一个 API 调用不值得多一个依赖与一份权限配置。
 /// 也不走 `cmd /c start`——那会闪一下控制台窗口。
 #[cfg(windows)]
 fn open_external(url: &str) -> Result<(), String> {

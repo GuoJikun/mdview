@@ -25,10 +25,10 @@
 
 ### 自研所见即所得编辑器（核心）
 
-对应 mdview 的「源码是唯一真值」模型，**直接复用工作区里的纯 Rust 内核 crate**（`mdview-core` / `mdview-markdown` / `mdview-app`），与 Tauri 版共用同一套字符级投影与停靠点表：
+对应 mdview 的「源码是唯一真值」模型，**直接复用工作区里的纯 Rust 内核 crate**（`core` / `markdown` / `app`），与 Tauri 版共用同一套字符级投影与停靠点表：
 
-- 文本、撤销与状态机走 `mdview-app::AppState` / `mdview-core::Document`：rope 文本、`Transaction` 逆操作撤销、`Selection` 按全局停靠点索引；
-- 解析走 `mdview-markdown::parse`：整篇 `pulldown-cmark` 投影出每块的可见 `spans` 与被折叠的 `hidden` 区间；渲染层（`span_layout.rs`）按 `spans` 生成 cosmic-text Buffer 并维护逐字符的「显示 byte ↔ 源码 byte」映射；
+- 文本、撤销与状态机走 `app::AppState` / `core::Document`：rope 文本、`Transaction` 逆操作撤销、`Selection` 按全局停靠点索引；
+- 解析走 `markdown::parse`：整篇 `pulldown-cmark` 投影出每块的可见 `spans` 与被折叠的 `hidden` 区间；渲染层（`span_layout.rs`）按 `spans` 生成 cosmic-text Buffer 并维护逐字符的「显示 byte ↔ 源码 byte」映射；
 - **隐藏标记始终不进入显示文本**（`**`、`# `、`- `、表格竖线、代码围栏等），光标左右移动按停靠点 ±1 自动跨过被折叠的标记；同一视觉列可保留多个停靠点（标记内 / 文字前），语义与 Tauri 版一致；
 - 块造型：
   - 标题字号层级、粗体 / 斜体 / 删除线 / 行内代码 / 链接
@@ -38,7 +38,7 @@
   - GFM 表格真实网格（表头底色、单元格边框、行内格式、按 `:---:` / `---:` 应用列对齐）
   - 独立成段的图片按真实文件像素渲染（`image` 解码 + GPU 纹理管线，PNG / JPEG / GIF / WebP；相对路径限制在文档所在目录内，文件改动后自动重新解码；按正文宽度等比缩放，不放大超过原尺寸）。图片块在所见即所得里是**原子**：光标进入时仍显示图片并画聚焦描边（不展开源码），Backspace / Delete 整段删除图片，方向键跳到前后块，插入其它按键不写进隐藏源码；改路径 / alt 到源码视图（`Ctrl+3`）
   - 分隔线
-- 编辑语义全部交给 `mdview-app` 的 `Message → update`（与 Tauri 版同源）：块类型感知回车（列表续号 / 引用延续 / 表格加行 / 空项退出）、退格/Delete 整对摘标记与容器收起、段末 Delete 接段、`Tab` / `Shift+Tab` 行级缩进与列表层级（普通段落宽度取偏好里的 Tab 宽度）、表格内 `Tab` 跨格、行内格式 `Ctrl+B/I/E` / `Ctrl+Shift+X`、插入图片/链接/块级元素、表格增删行列与排序；
+- 编辑语义全部交给 `app` 的 `Message → update`（与 Tauri 版同源）：块类型感知回车（列表续号 / 引用延续 / 表格加行 / 空项退出）、退格/Delete 整对摘标记与容器收起、段末 Delete 接段、`Tab` / `Shift+Tab` 行级缩进与列表层级（普通段落宽度取偏好里的 Tab 宽度）、表格内 `Tab` 跨格、行内格式 `Ctrl+B/I/E` / `Ctrl+Shift+X`、插入图片/链接/块级元素、表格增删行列与排序；
 - 渲染层（`span_layout.rs` + `doc.rs`）基于 cosmic-text 的 `Buffer / LayoutRun / LayoutGlyph` 从 `spans` 排版并维护逐字符映射（软换行按视觉行取字形区间）：
   - 点击：屏幕坐标 → glyph 命中 → 显示偏移 → 源码 byte → 交给内核 `Click` 吸附到最近停靠点；拖选 / Shift 扩选 / 双击选词走内核 `SetCaret` / `Select`；拖选到正文上下边缘自动滚动
   - 上下左右 / Home / End（按视觉行，软换行后不再跳到整段两端）/ PageUp / PageDown；上下移动保持期望列

@@ -74,9 +74,9 @@ cargo test --workspace      # Rust 全量测试
 pnpm tauri build            # 出安装包（需 TAURI_SIGNING_PRIVATE_KEY）
 
 # 无头调试，<file> 换成任意 md
-cargo run -p mdview-cli -- <file> layout   # 停靠点表：列 / byte / 字符
-cargo run -p mdview-cli -- <file> spans    # 逐块投影，⟦⟧ 内为折叠标记
-cargo run -p mdview-cli -- <file> preview  # 生成可交互的验证页
+cargo run -p cli -- <file> layout   # 停靠点表：列 / byte / 字符
+cargo run -p cli -- <file> spans    # 逐块投影，⟦⟧ 内为折叠标记
+cargo run -p cli -- <file> preview  # 生成可交互的验证页
 ```
 
 `dist/` 不入库，但 `generate_context!` 在编译期就要读它，所以**直接跑 `cargo test` / `cargo run` 前先 `pnpm build`**；`pnpm tauri dev` 有前置命令兜底，不受此限。

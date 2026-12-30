@@ -1,4 +1,4 @@
-use mdview_support::{
+use support::{
     AppError, TextEncoding,
     text::{self, decode as decode_text, encode as encode_text},
 };

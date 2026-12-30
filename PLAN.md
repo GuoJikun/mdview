@@ -70,19 +70,19 @@
 
 ```
 crates/
-  mdview-core/      领域层：Document(ropey) / Transaction / History / Anchor / Selection
+  core/      领域层：Document(ropey) / Transaction / History / Anchor / Selection
                     不依赖 GUI、文件系统、时钟
-  mdview-markdown/  解析与投影：split / project / block / sourcemap / layout / preview
-  mdview-support/   运行期基础设施：logging（滚动落盘）/ error（AppError）
-  mdview-app/       状态机：State / Message / update / Effect + ports trait
-  mdview-cli/       无头入口，所有验证都从这里跑
+  markdown/  解析与投影：split / project / block / sourcemap / layout / preview
+  support/   运行期基础设施：logging（滚动落盘）/ error（AppError）
+  app/       状态机：State / Message / update / Effect + ports trait
+  cli/       无头入口，所有验证都从这里跑
 src-tauri/          桌面端壳（原 crates/mdview-desktop 整体上提到仓库根）
                     main.rs（窗口/菜单/文件对话框）/ session.rs（IPC 契约，可单测）
 ```
 
 依赖方向：`cli → app → markdown → core`，`support` 被 app 与 cli 共用。**core 不得依赖 markdown**。
 
-`mdview-markdown` 内部：
+`markdown` 内部：
 - `split.rs`：按空行切块（围栏感知，去尾部换行）
 - `project.rs`：单次全篇解析，事件按 `range.start` 二分归属块，产 `Block { spans, hidden }`
 - `block.rs`：`Span { kind, byte, text, style }`、`align()`（投影文本 ↔ 源码字节）、`to_html()`（阅读模式/调试用）
@@ -161,7 +161,7 @@ src-tauri/          桌面端壳（原 crates/mdview-desktop 整体上提到仓�
 - **Tauri**：`tauri.conf.json` 的 `frontendDist` 相对 conf 所在目录解析，所以是 `../dist`（写成 `./dist` 会指向不存在的 `src-tauri/dist`）；`beforeDevCommand: pnpm dev` / `devUrl: http://localhost:1450` / `beforeBuildCommand: pnpm build` 由 Tauri 在前端根执行。`build.rs` 的 `tauri_build::build()` 自动读同目录 conf，只需保证 `rerun-if-changed=../dist` **加上整目录内容指纹**（`MDVIEW_WEB_STAMP`）：`rerun-if-changed` 只让 build script 重跑，脚本输出没变时目标 crate 仍不重编，「改了 JS 窗口行为不变」就是这么来的（见 §2 第 9 条）。
 - **CSP** 保持 `default-src 'self'`，**不开 `unsafe-eval`**：走 runtime-only 构建（`@vitejs/plugin-vue` 预编译模板），运行时不拼 template 字符串。首帧 UA 判定因此从内联 `<script>` 挪进 `platform.ts`。
 - **`dist/` 不提交**：`generate_context!()` 编译期就要读产物，所以**自 clone 起、或清空 `dist/` 后必须先 `pnpm build` 再 `cargo`**，`cargo test --workspace` 同样会编译 desktop bin。`tauri dev/build` 有 before 命令兜底，不受此限。
-- **相对路径基准**：conf、`build.rs`、守门测试的 CWD 都是 `src-tauri/`；`tauri.conf.json` 的 `../dist`、`build.rs` 的 `../dist`、`web_ime.rs` 的 `../src`、`vite.config.ts` 的 `outDir`、根 `package.json` 的 scripts 互相咬合，改一个就要核对其余。**易漏**：`crates/mdview-app/src/state.rs` 里还有一个跨 crate 读样张的路径（`../../src-tauri/tests/fixtures/selftest.md`），grep `tests/fixtures` 才找得到。
+- **相对路径基准**：conf、`build.rs`、守门测试的 CWD 都是 `src-tauri/`；`tauri.conf.json` 的 `../dist`、`build.rs` 的 `../dist`、`web_ime.rs` 的 `../src`、`vite.config.ts` 的 `outDir`、根 `package.json` 的 scripts 互相咬合，改一个就要核对其余。**易漏**：`crates/app/src/state.rs` 里还有一个跨 crate 读样张的路径（`../../src-tauri/tests/fixtures/selftest.md`），grep `tests/fixtures` 才找得到。
 - **根 `Cargo.toml`**：`members` 里 desktop 写 `"src-tauri"`（不能用 `crates/*`，会匹配到已无 manifest 的旧目录），另设 `default-members = ["src-tauri"]`，裸 `cargo run` 默认跑桌面端。
 - **脚本必须是 `type="module"`**：`index.html` 现在只留 `<script type="module" src="/src/main.ts">`；漏写会被 Vite 原样输出 `/src/xxx.js`，而 dist 里没有 `src/` 目录，运行时全部 404。旧脚本的顺序依赖与 `window` 全局已由 `main.ts` 的显式 import 取代。
 - **全仓 ESM**：根 `package.json` 是 `type: module`，七个 `.js` 模块与用例都按 ESM 写。早期用例用 `require('assert')`，靠 `src/package.json` 的 `{"type":"commonjs"}` 兜住；迁 vitest 后该文件已删除，不要再加回来。
@@ -302,7 +302,7 @@ byte   0  2  5  8  10
 - ✅ **表格子工程**（2026-11-20）：仍是源码块，但解析层从 pulldown 事件抽出 `TableGrid / TableRow / TableCell / ColumnAlign`（行列、单元格 byte 区间、对齐），只服务于投影和导航、不替代源码真值。`preview.rs` 把同一组线性停靠点铺进真正的 `<table class="md-table">` 网格，保留全部 `data-b`/`data-a`，行尾换行改零宽标记。应用层新增 `TableMoveCell` / `TableInsertRow` / `TableDeleteRow` / `TableInsertColumn` / `TableDeleteColumn`，所有操作最终转成源码替换事务；表头行插行强制落在分隔行之后，删行禁止删表头/分隔行，删列至少保留一列。前端 Tab 跨格 + 状态栏行列工具条；阅读态 `to_html` 补 `<tr>/<th>/<td>` 与对齐 style（并修掉嵌套 `<table>`）。**表格默认带 1px 边框与 4px 圆角**：根因是桌面端 `app.css` 完全没有表格样式（网格 CSS 只写在 CLI 验证页的 `preview.rs`），已补齐并用主题变量 `--rule`/`--code-bg` 适配深浅色；CLI 验证页与阅读态内联样式同步统一。Rust 单测 + 会话测试 + 端到端自检（新增 8 项）全过
 - ✅ 大纲数据层（`ParseResult::outline`）
 - ✅ **外链打开**（2026-11-21）：投影里的链接字符只带 `data-href`，**不产出 `<a href>`**——有锚点的话点一下 webview 就把整个应用导航走，且没有后退可言（中键、拖拽、右键菜单都能绕过 click 拦截，所以干脆不给出可导航的锚点）。前端在 `#doc` 上接管 click：编辑态 Ctrl/Cmd+Click、阅读态单击，转成 `open_url` 命令落到系统 shell（Windows 直调 `ShellExecuteW`，macOS `open`，Linux `xdg-open`，不引 opener 插件）。三个必须的细节：① URL 白名单只放行 `http(s)` / `mailto`，因为 `[x](javascript:...)` 是合法 Markdown，`dest_url` 会原样落进属性；② 链接的每个字符各挂一份 `data-href`，点击命中的是单个字符元素、与同链接其它字符是平级兄弟，`closest` 读不到邻居身上的属性；③ 拖选之后浏览器也会补发一次 click，位移超过 4px 视为选字。编辑态不让单击跟随链接是硬要求：正文整块都是可编辑区，抢走单击等于废掉「点哪儿光标落哪儿」
-- ✅ **代码高亮**（2026-11-21）：解析层新增 `highlight.rs`，用自带的轻量词法扫描给围栏代码块产出 byte 区间 token（关键字 / 类型 / 字面量 / 字符串 / 注释 / 数字 / 函数 / 变量 / 标签 / 属性 / 运算符），覆盖 Rust、JS/TS、Python、JSON、HTML/XML、CSS、Shell、Go、C/C++、Java、SQL、YAML、TOML、Markdown。**不引 `syntect` / `tree-sitter-highlight`**：前者要背整套语法包，后者是 C grammar，都会破坏 `mdview-markdown` 的纯 Rust 零依赖约束；这里只需要粗粒度着色，自带扫描更可控。token 挂在 `Block::tokens`，渲染时按字符停靠点查表加 `tk-*` class——编辑态与阅读态共用同一套 DOM，**停靠点集合、光标、选区、增量 patch 全不变**；阅读态 `to_html` 另按 token 切段包 `<span class="tk …">`。未知语言不着色，按原文显示
+- ✅ **代码高亮**（2026-11-21）：解析层新增 `highlight.rs`，用自带的轻量词法扫描给围栏代码块产出 byte 区间 token（关键字 / 类型 / 字面量 / 字符串 / 注释 / 数字 / 函数 / 变量 / 标签 / 属性 / 运算符），覆盖 Rust、JS/TS、Python、JSON、HTML/XML、CSS、Shell、Go、C/C++、Java、SQL、YAML、TOML、Markdown。**不引 `syntect` / `tree-sitter-highlight`**：前者要背整套语法包，后者是 C grammar，都会破坏 `markdown` 的纯 Rust 零依赖约束；这里只需要粗粒度着色，自带扫描更可控。token 挂在 `Block::tokens`，渲染时按字符停靠点查表加 `tk-*` class——编辑态与阅读态共用同一套 DOM，**停靠点集合、光标、选区、增量 patch 全不变**；阅读态 `to_html` 另按 token 切段包 `<span class="tk …">`。未知语言不着色，按原文显示
 - ✅ **代码高亮补全语言与 diff**（2026-11-24）：语言从 16 种扩到 47 种。三个层次：①**修 bug**——`kt` / `kotlin` / `cs` / `csharp` 原先一律路由到 Java 扫描器，关键字表完全对不上（`fun` / `val` / `when` / `namespace` / `using` / `get` 全不着色），比「不支持」更误导；现在各自独立词表，并补了 C# 的 `@"…"` / `$@"…"` 逐字字符串。②**新 token 语义**——`TokenKind::Inserted` / `Deleted` + `tk-inserted` / `tk-deleted`，diff 的增删行整行染色（含背景），`+++` / `---` 文件头与 `@@` hunk 头另算；这是唯一需要同时改 token 模型、`app.css` 明暗两套变量与 `preview.rs` 验证页样式的语言。③**行导向扫描器**——Dockerfile / Makefile / Nginx 的语义由行首词决定，通用词法器分不清 `RUN` 与普通标识符，放在 `langs/config.rs`；diff 单独 `langs/diff.rs`。词法层顺带抽象出 `Quotes` 规则（`Double` / `Both` / `RawBoth` / `Triple`），`string_end` 不再为每种语言长一个分支；`$var`、Ruby `@ivar`、Elixir `:atom`、LaTeX `\command`、Lua `--[[ ]]` 各自特判。词表按字节序生成（`ALL_TABLES` 统一校验），并补了 `mts` / `cts` / `sass` / `json5` / `pyi` / `kts` / `cu` 等别名，`text` / `console` / `log` 明确按纯文本处理。Rust 单测 152 项（含 43 种语言的 Unicode 契约与随机串用例）
 - ✅ **链接/图片行内编辑**（2026-11-23）：编辑态单击链接或图片弹出小面板，可改地址与文字（图片为 alt）、删除或打开。内核 `Message::EditLink { stop, url?, text?, remove }` 按停靠点找到覆盖它的 Link/Image 片段；Link 片段只覆盖 label，必须借 `Block::markers` 的配对把 `[label](url)` 整段圈进来再重写，label 里原有的 `**` 等行内标记原样保留。URL 含空白或圆括号时用 `<...>` 包起来。整段重写是一次事务、一步撤销。Rust 单测 4 项 + 自检 6 项
 - ✅ **查找 / 替换**（2026-11-23，UI 对齐 VSCode）：`Ctrl+F` / `Ctrl+H` 唤起浮层，左侧箭头展开/收起替换行，`Esc` 关闭；查找框内联 Aa（区分大小写）/ ab（全词）/ .*（正则）三个开关，`Alt+C` / `Alt+W` / `Alt+R` 也能切；右侧显示 `1/5` 或「无结果」、正则有误时显示「无效正则」，上/下一个与替换按钮在无命中时置灰；替换行有 AB（保留大小写）与替换 / 全部替换，「更多」里可开启「仅在选区内查找」。正则替换支持 `$1` 捕获组，保留大小写按命中串的全大写/全小写/首字母大写三种形态套用（`src/editor/find.js` 的 `buildMatcher` / `findMatches` / `replacementFor` / `replaceMatches`）。搜索对象是**源码**，命中下标先换成 UTF-8 字节，再用每个字符元素的 `data-byte` 二分出停靠点区间交给内核 `Select`；落在折叠标记里的命中（如搜 `**`）选出来是零宽，直接跳过。高亮用一根游标扫 `marks`，不做元素数 × 命中数的包含判断；文档编辑后 60ms 防抖重算，但不抢光标。纯逻辑单测 23 项 + 自检 8 项。`Ctrl+F` 强制收起替换行、`Ctrl+H` 才展开——不能沿用上次的展开状态，否则 Ctrl+H 用过一次后每次 Ctrl+F 都会带出一行用不到的替换框。收起靠 `hidden` 属性，`#find-replace-row[hidden]` 的 `display:none` 必须 `!important`：`.find-row { display:flex }` 与它特异性相同且写在后面，会把收起顶掉（替换行明明 `hidden` 却还在显示，2026-11-23 踩过）
@@ -330,7 +330,7 @@ byte   0  2  5  8  10
 - ✅ **用例迁 vitest**（P3.7）：`.test.js` → `.test.ts`，`unit`（75 项）+ `dom`（10 项）两个 project；`web_ime.rs` 守门从 7 项合并为 2 项（`node --check` 七个 `.js` + 跑 unit project）
 - ✅ **检查更新**（2026-11-21）：`tauri-plugin-updater` 负责清单拉取与签名校验，桌面端只暴露四个自定义命令（`check_update` / `download_update` / `cancel_update_download` / `install_update`）。`src/update.ts` 管弹窗状态机（检查 / 可下载 / 下载中 / 就绪 / 失败），`UpdateDialog.vue` 只管展示与按钮；帮助菜单加「检查更新…」与「启动时检查更新」（默认关闭，开关存 localStorage，与 image-view 一样不主动联网）。启动检查静默失败，发现新版本只 toast 一句；下载中关窗等同取消。签名公钥写在 `tauri.conf.json`，私钥在 `.tauri/mdview.key`（已 gitignore，发布机用 `TAURI_SIGNING_PRIVATE_KEY` 注入）。更新说明（Release 正文）由 `release_notes::render` 按 Markdown 渲染成安全 HTML（文本转义、链接只给 `data-href`、图片只认 http(s)、原始 HTML 丢弃），弹窗直接 `v-html`，链接走 `open_url`；更新请求走 `reqwest` 默认的系统代理（Windows 读 Internet 设置，PAC 不支持）
 - ✅ **关于弹窗**（2026-11-21）：原先「帮助 → 关于」只弹一句 toast，现改成与检查更新同款的模态弹窗。`src/dialog.css` 抽出两份弹窗共用的骨架（遮罩 / 卡片 / 标题 / 正文 / 按钮排），`src/dialog-modal.ts` 收拢锁滚动、吞 Esc、聚焦关闭按钮这三件事，两处不再各写一套；`src/about.ts` 只存 `open` 与版本号（`getVersion`，浏览器里回落到 `package.json`），`AboutDialog.vue` 展示图标、版本、一句话简介与内核/外壳/许可/项目四行元信息。关闭同样只认底部按钮；菜单动作名 `about` 由 `bridge.dispatch` 直接接管，内核里那句 toast 已删
-- ✅ **GitHub 发布流水线**（2026-11-21）：新增 `.github/workflows/release.yml`，与 image-view 同构。推 `v*` 标签触发，分两个 job：`validate` 校验标签、`Cargo.toml` 的 workspace 版本、`package.json` 版本三者一致，并要求 `tauri.conf.json` 不写 `version`（版本只留一处来源），再从 `CHANGELOG.md` 抽对应版本段作为 Release 正文；`build` 矩阵覆盖 Windows x64 / arm64、macOS aarch64 / x86_64（`--bundles app,dmg`，少了 app 就没有 `*.app.tar.gz`，latest.json 会缺 darwin 条目）、Ubuntu 22.04，由 `tauri-action` 上传产物并生成 `latest.json`（`updaterJsonPreferNsis` 让 Windows 更新走 setup.exe）。新增 `CHANGELOG.md` 作为发布说明的唯一来源。另加 `.github/workflows/check.yml`：push 到 main 与 PR 时在 windows-latest 上跑 `cargo fmt --check`、`clippy --all-targets -- -D warnings`、`test --locked --workspace`（只搬 Rust 这一半，前端 type-check/build 未纳入）。接门禁前先做了一次 `style(rust)` 清理：全仓 rustfmt（17 文件）+ 6 处 `collapsible_if` 改 let-chain + `mdview-cli` 的 `type_complexity` 提别名 + 删掉 `mdview-markdown` 未使用的 `thiserror`。**已知缺口**：`src-tauri/icons` 目前只有 32×32 占位图（`icon.png` 也是 32px，没有 `.icns`），正式发版前需要用 1024×1024 源图跑一次 `pnpm tauri icon <源图>` 重新生成整套图标
+- ✅ **GitHub 发布流水线**（2026-11-21）：新增 `.github/workflows/release.yml`，与 image-view 同构。推 `v*` 标签触发，分两个 job：`validate` 校验标签、`Cargo.toml` 的 workspace 版本、`package.json` 版本三者一致，并要求 `tauri.conf.json` 不写 `version`（版本只留一处来源），再从 `CHANGELOG.md` 抽对应版本段作为 Release 正文；`build` 矩阵覆盖 Windows x64 / arm64、macOS aarch64 / x86_64（`--bundles app,dmg`，少了 app 就没有 `*.app.tar.gz`，latest.json 会缺 darwin 条目）、Ubuntu 22.04，由 `tauri-action` 上传产物并生成 `latest.json`（`updaterJsonPreferNsis` 让 Windows 更新走 setup.exe）。新增 `CHANGELOG.md` 作为发布说明的唯一来源。另加 `.github/workflows/check.yml`：push 到 main 与 PR 时在 windows-latest 上跑 `cargo fmt --check`、`clippy --all-targets -- -D warnings`、`test --locked --workspace`（只搬 Rust 这一半，前端 type-check/build 未纳入）。接门禁前先做了一次 `style(rust)` 清理：全仓 rustfmt（17 文件）+ 6 处 `collapsible_if` 改 let-chain + `cli` 的 `type_complexity` 提别名 + 删掉 `markdown` 未使用的 `thiserror`。**已知缺口**：`src-tauri/icons` 目前只有 32×32 占位图（`icon.png` 也是 32px，没有 `.icns`），正式发版前需要用 1024×1024 源图跑一次 `pnpm tauri icon <源图>` 重新生成整套图标
 - ✅ **多窗口**（2026-11-23）：从「一个进程一篇文档」改成「一个进程多个窗口」。宿主新增 `Sessions` 注册表（窗口标签 → `Session`）与 `CloseGuards`（标签 → 一次性放行标志），所有 IPC 命令都取**调用窗口**的会话；watcher 改成单线程轮询所有窗口，事件只发给对应窗口；`force_close` 只放行自己。二次启动带文件时不再替换现有文档，而是新开窗口（每个窗口独立打开、独立脏标记、独立外部修改监听）；文件菜单与 macOS 原生菜单新增「新建窗口」，快捷键 `Ctrl+Shift+N`。`new_window` 命令必须是 async 并 `run_on_main_thread` 建窗——同步命令在主线程执行，而 `WebviewWindowBuilder::build` 要等主线程消息循环，直接在命令里建窗会死锁
   - **窗口权限**（2026-11-23 修）：`capabilities/default.json` 的 `windows` 从 `["main"]` 扩成 `["main", "doc-*"]`，否则 `doc-N` 窗口调 `is_maximized` / `set_title` / 最小化 / 关闭全被 ACL 拒掉。另有构建坑：`capabilities/*.json` 改了但 cargo 不会重跑 `tauri-build`，二进制里嵌的还是旧 ACL——`build.rs` 现在显式 `rerun-if-changed` 每个能力文件与四份平台窗口配置
 - ✅ **红线保持**：`editor.ts` 的投影/光标/坐标内核与七个纯逻辑模块零逻辑改动；大纲与正文仍是覆盖层上的洞
@@ -415,7 +415,7 @@ M0–M5 解决的是「内核正确」与「工程结构」，M6 解决的是「
   - **多标签周边**：每个标签独立 `NotifyWatcher`（事件负载带 `docId` 与路径）；定时备份遍历所有脏标签（副本 key：1 号沿用窗口标签，其余 `窗口--序号`），崩溃恢复扫描该窗口所有待恢复副本并逐个恢复成标签；`autoSave` 对后台脏标签也静默保存；关闭 / 切换时每个标签的滚动位置单独记忆；`Ctrl+,` 的缩进宽度变化会补推给所有标签。
   - 测试：Rust 新增 4 项（双键会话隔离 / 同路径查找 / 备份 key / 多标签副本扫描），前端新增 `tabs` 纯模型 5 项 + `tabs.dom.test.ts` 1 项（切标签、输入带 docId、关闭后切邻居、互不串状态）；自检新增 9 项（含真实点击标签栏、脏点渲染与关闭脏标签），`OK 172/172`。
 
-- ✅ **M6-8 非 UTF-8 编码读入**（2026-11-27）：`mdview-support/src/text.rs` 一个 `decode` / `encode` 对，先严格 UTF-8、失败退 GB18030；编码跟着**文件**记，保存按原编码回写。内核内存态仍然只有 UTF-8 `String`，字节偏移与停靠点不受影响。
+- ✅ **M6-8 非 UTF-8 编码读入**（2026-11-27）：`support/src/text.rs` 一个 `decode` / `encode` 对，先严格 UTF-8、失败退 GB18030；编码跟着**文件**记，保存按原编码回写。内核内存态仍然只有 UTF-8 `String`，字节偏移与停靠点不受影响。
   - 判定顺序的道理：有 BOM 就一定是 UTF-8（BOM 是自证），剥掉后解码；否则 `str::from_utf8` **严格**校验通过就是 UTF-8——一段纯 ASCII 在 GBK 里是同一个意思，先判 UTF-8 不会误伤；校验失败才退 GB18030（GBK / GB2312 都是它的子集，一套码表通吃）。
   - `TextEncoding` 三态而不是两态：`Utf8` / `Utf8Bom` / `Gb18030`。「有没有 BOM」在回写时是两个不同结果，合并成「UTF-8」就一定会丢 BOM。
   - **编码记在存储上、按路径存**（`StdFileStore::encodings`），不是记在 `AppState` 里：内核不认识编码，它只认识文本；而同一份文件在多个窗口里打开时，编码判定必须一致。这样 `state.rs` 的 `save_into` 一行都不用改——`files.save()` 自己知道该用哪种编码。
@@ -562,7 +562,7 @@ M0–M5 解决的是「内核正确」与「工程结构」，M6 解决的是「
 3. **每字符一个 DOM 元素**：`preview.rs` 为了让停靠点可寻址，把每个字符渲染成独立 `<span>`。副作用是英文单词任意处可断行，DOM 节点数也偏高。生产实现应改为「每片段一个元素 + 内核 `align` 换算 char↔byte」。
 4. ~~**Windows 原子写窗口期**~~ **已修（M1，2026-11-20）**：见 M1，`atomic_replace` 内核级单步替换。
 5. **无虚拟化**：全文档一次性建 DOM。**2026-11-27 补测**：10 万字 / 7 万停靠点，首帧 0.9–1.3 s、滚动平均 17–20 ms/帧，已不再是「卡」而是「打开要等一下」；标记瘦身（M6-9）把载荷从 6.3 MB 压到 4.8 MB。虚拟化仍然不做：估算高度会让滚动条与内容跳，与「停靠点像素坐标必须真实」直接冲突。真要再快，方向是第 3 条——用 `Range.getClientRects()` 取几何，把逐字符元素整个去掉。
-6. ~~**图片只渲染占位符**~~ **已修（2026-11-20）**：`project.rs` 把 `![alt](url)` 折叠成原子 Span；`preview.rs` 输出带 `data-asset` 的原子节点，保留 `data-b/data-a` 停靠点。桌面端 `load_image` 命令用 `mdview_markdown::resolve_local` 把路径限制在 Markdown 所在目录内，读盘后编码成 data URL；远程/data URL 直接交给浏览器，失败则回退「图」占位符。样式限制 `max-width:100%; max-height:360px`。仍有的边界：单图上限 32 MiB，SVG 由 `<img>` 加载（脚本不执行），无按 DPI/缩放的精细排版。
+6. ~~**图片只渲染占位符**~~ **已修（2026-11-20）**：`project.rs` 把 `![alt](url)` 折叠成原子 Span；`preview.rs` 输出带 `data-asset` 的原子节点，保留 `data-b/data-a` 停靠点。桌面端 `load_image` 命令用 `markdown::resolve_local` 把路径限制在 Markdown 所在目录内，读盘后编码成 data URL；远程/data URL 直接交给浏览器，失败则回退「图」占位符。样式限制 `max-width:100%; max-height:360px`。仍有的边界：单图上限 32 MiB，SVG 由 `<img>` 加载（脚本不执行），无按 DPI/缩放的精细排版。
 7. ~~**`Watcher` 无实现**~~ **已修（M1，2026-11-20）**：见 M1，`NotifyWatcher` + 后台轮询 + 指纹二次确认 + 前端 toast。当前提示要用户手动重新打开，自动重载（会冲掉未保存编辑）未做——2026-11-23 补了「文件 → 重新加载」（`Ctrl+R`），把「手动重新打开」简化成一次菜单/快捷键，自动重载仍然不做。
 8. **列表嵌套未验证**：多级列表的 `Item` 边界换行只测了单层。
 9. ~~**退格会先吃掉标记字符**~~ **已修（M3）**：`Block.markers` 记录成对标记（`**…**`、`` `…` ``、`[…]() `），配对来自 pulldown 的容器事件而不是猜。退格/Delete 落在标记里时按「整对抽掉、保留中间原文」处理，一次事务完成。副作用是**语义选择**：在加粗词首退格 = 去掉加粗，而不是删掉前一个可见字。想反过来的话改 `marker_edit_at` 的调用点即可，但那样就没有「不删字去格式」的入口了。
@@ -618,15 +618,15 @@ pnpm install                                # 首次
 pnpm build                                  # 构建前端（含 vue-tsc --noEmit）；dist/ 不入库
 pnpm exec vue-tsc --noEmit                  # 只做类型检查
 cargo test --workspace                      # 全量测试（依赖上面的 dist）
-cargo run -p mdview-cli -- demo             # 端到端演示（edit/click/undo/save）
-cargo run -p mdview-cli -- demo edit        # 键盘脚本回放：输入 → 光标 → 增量帧
-cargo run -p mdview-cli -- <file> outline   # 大纲
-cargo run -p mdview-cli -- <file> stats     # 字符/字节/块/隐藏区间统计
-cargo run -p mdview-cli -- <file> blocks    # 块清单
-cargo run -p mdview-cli -- <file> spans     # 逐块投影，⟦⟧ 内为折叠标记
-cargo run -p mdview-cli -- <file> layout    # 停靠点表：列 / byte / 字符（← 同列）
-cargo run -p mdview-cli -- <file> preview   # 生成 <file>.preview.html
-cargo run -p mdview-cli -- <file> html      # 阅读态 HTML
+cargo run -p cli -- demo             # 端到端演示（edit/click/undo/save）
+cargo run -p cli -- demo edit        # 键盘脚本回放：输入 → 光标 → 增量帧
+cargo run -p cli -- <file> outline   # 大纲
+cargo run -p cli -- <file> stats     # 字符/字节/块/隐藏区间统计
+cargo run -p cli -- <file> blocks    # 块清单
+cargo run -p cli -- <file> spans     # 逐块投影，⟦⟧ 内为折叠标记
+cargo run -p cli -- <file> layout    # 停靠点表：列 / byte / 字符（← 同列）
+cargo run -p cli -- <file> preview   # 生成 <file>.preview.html
+cargo run -p cli -- <file> html      # 阅读态 HTML
 pnpm tauri dev -- -- <file>                 # 起窗（Tauri 2 + Vite devUrl）
 pnpm tauri dev -- -- tests/fixtures/selftest.md --self-test
                                             # 端到端自检（CWD=src-tauri/），跑完自动退出
@@ -652,23 +652,23 @@ pnpm test:watch                             # 改代码时盯着
 
 | 关注点 | 文件 |
 |---|---|
-| 文本与撤销 | `crates/mdview-core/src/document.rs`、`transaction.rs` |
-| 块切分（含末尾空段落） | `crates/mdview-markdown/src/split.rs` |
-| 片段模型、`align`、HTML、**标记配对表**（`Block::markers`） | `crates/mdview-markdown/src/block.rs` |
-| 投影（差集、图片原子化、内联代码/公式定界符内缩、标记配对推导、**表格结构抽出**） | `crates/mdview-markdown/src/project.rs` |
-| **代码块词法着色**（token → `tk-*` class，47 种语言 / 格式） | `crates/mdview-markdown/src/highlight/` |
-| **表格结构化模型**（`TableGrid` / 单元格 byte / 对齐 / 跨格导航 / 阅读态 `<tr>/<th>/<td>`） | `crates/mdview-markdown/src/block.rs` |
-| **视觉布局与停靠点** | `crates/mdview-markdown/src/layout.rs` |
-| **分块帧与增量 patch**（`block_frames` / `diff_frames`）+ 验证页 + **表格网格渲染** + 公式 `.m` 样式 | `crates/mdview-markdown/src/preview.rs` |
-| **编辑闭环**（输入 → 事务 → 光标回填 → patch）+ **表格跨格 / 行列增删** | `crates/mdview-app/src/state.rs` |
-| 端口（FileStore 原子写 / RenderSink / **NotifyWatcher**） | `crates/mdview-app/src/ports.rs` |
+| 文本与撤销 | `crates/core/src/document.rs`、`transaction.rs` |
+| 块切分（含末尾空段落） | `crates/markdown/src/split.rs` |
+| 片段模型、`align`、HTML、**标记配对表**（`Block::markers`） | `crates/markdown/src/block.rs` |
+| 投影（差集、图片原子化、内联代码/公式定界符内缩、标记配对推导、**表格结构抽出**） | `crates/markdown/src/project.rs` |
+| **代码块词法着色**（token → `tk-*` class，47 种语言 / 格式） | `crates/markdown/src/highlight/` |
+| **表格结构化模型**（`TableGrid` / 单元格 byte / 对齐 / 跨格导航 / 阅读态 `<tr>/<th>/<td>`） | `crates/markdown/src/block.rs` |
+| **视觉布局与停靠点** | `crates/markdown/src/layout.rs` |
+| **分块帧与增量 patch**（`block_frames` / `diff_frames`）+ 验证页 + **表格网格渲染** + 公式 `.m` 样式 | `crates/markdown/src/preview.rs` |
+| **编辑闭环**（输入 → 事务 → 光标回填 → patch）+ **表格跨格 / 行列增删** | `crates/app/src/state.rs` |
+| 端口（FileStore 原子写 / RenderSink / **NotifyWatcher**） | `crates/app/src/ports.rs` |
 | 外部修改监听线程 + `external-change` emit | `src-tauri/src/main.rs`（setup 钩子） |
 | 外部修改提示（前端 listen + toast） | `src/editor/editor.ts`（boot） |
-| 日志滚动 | `crates/mdview-support/src/logging.rs` |
-| 命令行入口（含 `demo edit` 回放） | `crates/mdview-cli/src/main.rs` |
+| 日志滚动 | `crates/support/src/logging.rs` |
+| 命令行入口（含 `demo edit` 回放） | `crates/cli/src/main.rs` |
 | **IPC 契约**（前端 `kind` → `Message`、`Patch`/光标回包、大纲下发、**表格操作**、**保存/另存为**） | `src-tauri/src/session.rs` |
 | **IPC 契约的前端类型**（`Wire` / `Reply` / `Snapshot` / `CaretDto`，字段名与 serde 输出逐一对齐） | `src/editor/ipc.ts` |
-| **保存与另存为**（`Effect::NeedsPath` / `WriteFailed`、保存对话框只给路径不写盘） | `crates/mdview-app/src/state.rs`（`save_into`）、`src-tauri/src/main.rs`（`pick_save_path`）、`src/editor/editor.ts`（`requestSavePath`） |
+| **保存与另存为**（`Effect::NeedsPath` / `WriteFailed`、保存对话框只给路径不写盘） | `crates/app/src/state.rs`（`save_into`）、`src-tauri/src/main.rs`（`pick_save_path`）、`src/editor/editor.ts`（`requestSavePath`） |
 | **新建 / 关闭 / 换文档的守卫**（`new_file`、`ask_discard`、`CloseGuard` + `close-requested`） | `src-tauri/src/main.rs`、`src-tauri/src/session.rs`（`new_file` / `is_dirty`）、`src/editor/editor.ts`（`adoptSnapshot`、close 监听） |
 | **表格交互**（Tab 跨格、状态栏行列工具条、自检 6 项） | `src/editor/editor.ts`、`app.css` |
 | **大纲侧栏**（锚点判定 + 跳转，不碰 DOM，跑 unit project） | `src/editor/outline.js`、`src/editor/__tests__/outline.test.ts`、`src/editor/editor.ts`（侧栏渲染/联动） |
@@ -685,9 +685,9 @@ pnpm test:watch                             # 改代码时盯着
 | **查找替换纯逻辑**（UTF-16→UTF-8 下标、全词 / 正则匹配、`$1` 展开、保留大小写、批量替换，不碰 DOM） | `src/editor/find.js`、`src/editor/__tests__/find.test.ts` |
 | **查找替换接线**（VSCode 式浮层、三个内联开关、命中高亮、跳转、替换、选区内查找、防抖重算） | `src/editor/editor.ts`、`index.html`（`#findbar`）、`app.css` |
 | **链接 / 图片行内编辑**（面板、`data-href`/`data-asset` 预填、Esc/外部点击收起） | `src/editor/editor.ts`、`index.html`（`#linkedit`）、`app.css` |
-| **链接 / 图片改写事务**（标记对圈住整段、URL 转义、删除保留 label） | `crates/mdview-app/src/state.rs`（`edit_link`） |
-| **Tab 缩进 / 反缩进**（列表层级、顶层不动、字符偏移回填） | `crates/mdview-app/src/state.rs`（`indent` / `list_position`） |
-| **字数统计**（按块 `plain_text` 数非空白字符） | `crates/mdview-app/src/state.rs`（`word_count`）、`src/components/StatusBar.vue` |
+| **链接 / 图片改写事务**（标记对圈住整段、URL 转义、删除保留 label） | `crates/app/src/state.rs`（`edit_link`） |
+| **Tab 缩进 / 反缩进**（列表层级、顶层不动、字符偏移回填） | `crates/app/src/state.rs`（`indent` / `list_position`） |
+| **字数统计**（按块 `plain_text` 数非空白字符） | `crates/app/src/state.rs`（`word_count`）、`src/components/StatusBar.vue` |
 | **多窗口会话注册表**（label → `Session` / 关窗守卫，创建、销毁、单例转发、按窗口 watcher） | `src-tauri/src/main.rs`（`Sessions` / `CloseGuards` / `create_window` / `watch_loop`） |
 | **最近打开持久化**（`recent.json`、去重、上限 10）与 **macOS 原生菜单重建**（`build_native_menu` / `rebuild_native_menu` / `recent_menu_entries`） | `src-tauri/src/recent.rs` 与 `main.rs` 的 `recent_files` / `clear_recent_files` |
 | **拖放打开**（`WindowEvent::DragDrop` → `drop-open` / `drop-hover`） | `src-tauri/src/main.rs`（`first_markdown`）、`src/editor/editor.ts` |
@@ -708,5 +708,5 @@ pnpm test:watch                             # 改代码时盯着
 - 分支名不含 `/`。
 - **计划只有一份 `PLAN.md`**：专项工作（如前端框架化）的架构决策、分阶段记录与踩坑直接并进本文对应章节，不再新开 `PLAN-*.md`，避免两处状态漂移。
 - 改动解析或布局层时，必须同时补测试；`layout` 的停靠点行为是回归高发区。
-- 不引入非纯 Rust 依赖到 `mdview-markdown`，如有必要必须开发者审批后执行。
+- 不引入非纯 Rust 依赖到 `markdown`，如有必要必须开发者审批后执行。
 - 每次实证结论（尤其是与直觉相反的）写进本文或 `.workbuddy/memory/`，避免下一轮重复调研。

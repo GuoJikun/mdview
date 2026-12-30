@@ -711,7 +711,7 @@ html[data-view="reading"] #doc {
   color: var(--math-fg); background: var(--math-bg); border-radius: 3px;
 }
 #doc .md { display: block; text-align: center; padding: .25em 0; margin: .3em 0; }
-/* 代码块语法着色。class 由 mdview-markdown 的 highlight.rs 写进每个字符的
+/* 代码块语法着色。class 由 markdown 的 highlight.rs 写进每个字符的
    span，停靠点与选区逻辑完全不变；非代码块不会带这些类。 */
 #doc .tk-comment { color: var(--tk-comment); font-style: italic; }
 #doc .tk-keyword { color: var(--tk-keyword); }

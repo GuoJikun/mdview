@@ -1,10 +1,12 @@
 [package]
-name = "mdview-core"
+name = "support"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-ropey = { workspace = true }
+encoding_rs = { workspace = true }
+log = { workspace = true }
 thiserror = { workspace = true }
+time = { workspace = true }

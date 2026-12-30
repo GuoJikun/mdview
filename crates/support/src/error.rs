@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 /// 基础设施层的统一失败类型：文件读写、路径解析、日志初始化。
 ///
-/// 领域层的 `CoreError`（非法区间等）留在 `mdview-core`，不向这里合并——
+/// 领域层的 `CoreError`（非法区间等）留在 `core`，不向这里合并——
 /// 两者的消费者不同，混在一起会逼着纯领域代码依赖 IO 概念。
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {

@@ -1,4 +1,4 @@
-//! 停靠点驱动的排版层：以 `mdview-markdown` 的 `Block.spans` 为唯一投影来源，
+//! 停靠点驱动的排版层：以 `markdown` 的 `Block.spans` 为唯一投影来源，
 //! 把每个块排成 cosmic-text Buffer，同时维护精确的「显示 byte ↔ 源码 byte」映射。
 //!
 //! 与旧 `doc.rs::build_layout` 的区别：不再有「活动块展开整块源码」——
@@ -9,7 +9,7 @@ use std::ops::Range;
 use std::path::Path;
 
 use glyphon::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Style, Weight, Wrap};
-use mdview_markdown::{
+use markdown::{
     Block as MdBlock, BlockKind as MdKind, ParseResult, Span, SpanKind, Style as MdStyle,
     TokenKind, align,
 };
@@ -860,7 +860,7 @@ fn outline_for_block(outline: &mut Vec<Heading>, parsed: &ParseResult, bi: usize
 fn render_table(
     src: &str,
     block: &MdBlock,
-    grid: &mdview_markdown::TableGrid,
+    grid: &markdown::TableGrid,
     fs: &mut FontSystem,
     pal: &Palette,
     cfg: &Config,
@@ -975,8 +975,8 @@ fn render_table(
                     .min(inner_w);
                 let align_kind = grid.alignment.get(c).copied().unwrap_or_default();
                 let dx = match align_kind {
-                    mdview_markdown::ColumnAlign::Center => ((inner_w - text_w) * 0.5).max(0.0),
-                    mdview_markdown::ColumnAlign::Right => (inner_w - text_w).max(0.0),
+                    markdown::ColumnAlign::Center => ((inner_w - text_w) * 0.5).max(0.0),
+                    markdown::ColumnAlign::Right => (inner_w - text_w).max(0.0),
                     _ => 0.0,
                 };
                 let starts = line_starts_of(&cb.inline.text);

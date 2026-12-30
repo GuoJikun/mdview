@@ -30,7 +30,7 @@ use doc::{
 };
 use encoding_rs::GB18030;
 use glyphon::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Weight, Wrap};
-use mdview_app::{AppState, Effect, FileStore, InlineKind, InsertKind, Message, ViewMode};
+use app::{AppState, Effect, FileStore, InlineKind, InsertKind, Message, ViewMode};
 use regex::RegexBuilder;
 use render::{
     LAYER_BASE, LAYER_MODAL, LAYER_POPUP, Scene, TextDraw, WindowGpu, create_headless_gpu,
@@ -306,20 +306,20 @@ fn file_fingerprint(path: &Path) -> Option<Fingerprint> {
 struct NoopStore;
 
 impl FileStore for NoopStore {
-    fn load(&self, _path: &Path) -> Result<String, mdview_app::AppError> {
-        Err(mdview_app::AppError::Io(std::io::Error::new(
+    fn load(&self, _path: &Path) -> Result<String, app::AppError> {
+        Err(app::AppError::Io(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
             "noop store",
         )))
     }
-    fn save(&self, _path: &Path, _content: &str) -> Result<(), mdview_app::AppError> {
-        Err(mdview_app::AppError::Io(std::io::Error::new(
+    fn save(&self, _path: &Path, _content: &str) -> Result<(), app::AppError> {
+        Err(app::AppError::Io(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
             "noop store",
         )))
     }
-    fn fingerprint(&self, _path: &Path) -> Result<mdview_app::Fingerprint, mdview_app::AppError> {
-        Err(mdview_app::AppError::Io(std::io::Error::new(
+    fn fingerprint(&self, _path: &Path) -> Result<app::Fingerprint, app::AppError> {
+        Err(app::AppError::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
             "noop store",
         )))
@@ -412,7 +412,7 @@ impl Doc {
         let _ = self.dispatch(msg);
     }
     /// 把选区按源码 byte 设置：WYSIWYG 交给停靠点表吸附，源码视图直接落 byte。
-    fn focus_byte_with(&mut self, byte: usize, extend: bool, gravity: mdview_markdown::Gravity) {
+    fn focus_byte_with(&mut self, byte: usize, extend: bool, gravity: markdown::Gravity) {
         if self.source_active {
             if extend {
                 self.focus = clamp_char_boundary(&self.text, byte.min(self.text.len()));
@@ -449,7 +449,7 @@ impl Doc {
             if let Some(stop) = self
                 .app
                 .layout
-                .stop_at_byte(byte, mdview_markdown::Gravity::Upstream)
+                .stop_at_byte(byte, markdown::Gravity::Upstream)
             {
                 self.send(Message::SetCaret { stop, extend: true });
             }
@@ -2831,7 +2831,7 @@ fn paint_scene(s: &State, fs: &mut FontSystem) -> (Scene, UiHits) {
         let cur_stop = doc
             .app
             .layout
-            .stop_at_byte(doc.focus, mdview_markdown::Gravity::Upstream)
+            .stop_at_byte(doc.focus, markdown::Gravity::Upstream)
             .unwrap_or(0);
         let cur_block = doc
             .app
@@ -5279,7 +5279,7 @@ impl State {
             return;
         }
         let in_table = doc.app.parsed.blocks.iter().any(|b| {
-            matches!(b.kind, mdview_markdown::BlockKind::Table)
+            matches!(b.kind, markdown::BlockKind::Table)
                 && doc.focus >= b.byte.start
                 && doc.focus <= b.byte.end
         });
@@ -5322,7 +5322,7 @@ impl State {
             return;
         }
         let in_table = doc.app.parsed.blocks.iter().any(|b| {
-            matches!(b.kind, mdview_markdown::BlockKind::Table)
+            matches!(b.kind, markdown::BlockKind::Table)
                 && doc.focus >= b.byte.start
                 && doc.focus <= b.byte.end
         });
@@ -5345,7 +5345,7 @@ impl State {
             self.scroll_to_caret = true;
         }
     }
-    /// 行内格式：交给 mdview-app 的 ToggleInline（包/摘/占位/跨块拒绝都在内核里）。
+    /// 行内格式：交给 app 的 ToggleInline（包/摘/占位/跨块拒绝都在内核里）。
     fn toggle_inline(&mut self, kind: edit::MarkerKind) {
         let doc = self.doc_mut();
         if doc.source_active {
@@ -5498,7 +5498,7 @@ impl State {
         }
         self.scroll_to_caret = true;
     }
-    /// 插入块级元素：交给 mdview-app 的 InsertBlock（空段落直接占用，否则另起一块）。
+    /// 插入块级元素：交给 app 的 InsertBlock（空段落直接占用，否则另起一块）。
     fn insert_block_kind(&mut self, kind: InsertKind) {
         let doc = self.doc_mut();
         if doc.source_active {
@@ -7121,9 +7121,9 @@ impl WindowApp {
                 pos,
                 extend,
                 if end {
-                    mdview_markdown::Gravity::Downstream
+                    markdown::Gravity::Downstream
                 } else {
-                    mdview_markdown::Gravity::Upstream
+                    markdown::Gravity::Upstream
                 },
             );
             doc.clamp();
@@ -7146,9 +7146,9 @@ impl WindowApp {
             pos,
             extend,
             if end {
-                mdview_markdown::Gravity::Downstream
+                markdown::Gravity::Downstream
             } else {
-                mdview_markdown::Gravity::Upstream
+                markdown::Gravity::Upstream
             },
         );
         doc.clamp();
@@ -7580,7 +7580,7 @@ fn run_selftest() -> Result<(), String> {
         let l0 = st.docs[0]
             .app
             .layout
-            .layout(mdview_markdown::BlockId(0))
+            .layout(markdown::BlockId(0))
             .ok_or("block layout none")?;
         let stops = l0.stops();
         let same_visual = stops
@@ -8025,7 +8025,7 @@ fn run_selftest() -> Result<(), String> {
         {
             return Err(format!("table insert col failed: {added_col}").into());
         }
-        // 代码块着色：token 来自 mdview-markdown，未知语言无 token
+        // 代码块着色：token 来自 markdown，未知语言无 token
         let mut st = State::new();
         st.docs[0] = Doc::from_text(
             1,

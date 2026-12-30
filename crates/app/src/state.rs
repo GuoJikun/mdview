@@ -4,8 +4,8 @@ use std::{
 };
 
 use log::{info, warn};
-use mdview_core::Document;
-use mdview_markdown::{
+use core::Document;
+use markdown::{
     BlockFrame, BlockKind, Caret, DocumentLayout, Gravity, MarkdownParser, ParseResult, Patch,
     Selection, SourceMap, SpanKind, TableGrid, block_frames, diff_frames,
 };
@@ -81,7 +81,7 @@ impl InlineKind {
     }
 
     /// 这个片段的样式是否已经带上了该格式（判断「再按一次是取消」）。
-    fn matches_style(self, style: &mdview_markdown::Style) -> bool {
+    fn matches_style(self, style: &markdown::Style) -> bool {
         match self {
             InlineKind::Strong => style.strong,
             InlineKind::Emphasis => style.emphasis,
@@ -4343,7 +4343,7 @@ mod tests {
         let brk = block
             .spans
             .iter()
-            .find(|s| matches!(s.kind, mdview_markdown::SpanKind::Break { hard: true }))
+            .find(|s| matches!(s.kind, markdown::SpanKind::Break { hard: true }))
             .expect("应产生硬换行片段");
         assert_eq!(brk.byte, 1..3);
         // 光标落在换行之后、b 之前
