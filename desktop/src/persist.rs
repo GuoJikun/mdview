@@ -93,6 +93,9 @@ pub struct StoredConfig {
     pub workspace: Option<String>,
     pub win_w: Option<f32>,
     pub win_h: Option<f32>,
+    pub win_x: Option<f32>,
+    pub win_y: Option<f32>,
+    pub maximized: bool,
 }
 
 impl Default for StoredConfig {
@@ -108,6 +111,9 @@ impl Default for StoredConfig {
             workspace: None,
             win_w: None,
             win_h: None,
+            win_x: None,
+            win_y: None,
+            maximized: false,
         }
     }
 }
@@ -163,6 +169,21 @@ pub fn load_config() -> StoredConfig {
                     }
                 }
             }
+            "win_x" => {
+                if let Ok(n) = v.trim().parse::<f32>() {
+                    if n.is_finite() {
+                        cfg.win_x = Some(n);
+                    }
+                }
+            }
+            "win_y" => {
+                if let Ok(n) = v.trim().parse::<f32>() {
+                    if n.is_finite() {
+                        cfg.win_y = Some(n);
+                    }
+                }
+            }
+            "maximized" => cfg.maximized = v.trim() == "1" || v.trim() == "true",
             _ => {}
         }
     }
@@ -187,6 +208,15 @@ pub fn save_config(cfg: &StoredConfig) -> io::Result<()> {
     }
     if let Some(h) = cfg.win_h {
         out.push_str(&format!("win_h={}\n", h));
+    }
+    if let Some(x) = cfg.win_x {
+        out.push_str(&format!("win_x={}\n", x));
+    }
+    if let Some(y) = cfg.win_y {
+        out.push_str(&format!("win_y={}\n", y));
+    }
+    if cfg.maximized {
+        out.push_str("maximized=1\n");
     }
     atomic_write(&config_file(), out.as_bytes())
 }

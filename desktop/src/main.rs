@@ -15,15 +15,18 @@ mod edit;
 mod images;
 mod persist;
 mod render;
+mod single_instance;
 mod span_layout;
 mod theme;
 mod workspace;
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use app::{AppState, Effect, FileStore, InlineKind, InsertKind, Message, ViewMode};
@@ -45,11 +48,15 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, ResizeDirection, Window, WindowId};
 
-/// 事件循环的自定义事件：Toast 定时器线程到点后投递，保证不依赖 ControlFlow 定时唤醒。
-#[derive(Clone, Copy, Debug)]
+/// 事件循环的自定义事件：Toast 定时器、新建窗口请求都经代理投递回主循环。
+#[derive(Clone, Debug)]
 enum AppEvent {
-    ToastExpired(u64),
+    ToastExpired { window: WindowId, token: u64 },
+    NewWindow { initial_file: Option<PathBuf> },
 }
+
+/// 进程内全局递增的文档 id：多窗口下未命名文档的崩溃备份键依赖它保持唯一。
+static NEXT_DOC_ID: AtomicU64 = AtomicU64::new(1);
 
 /// 用系统默认程序打开外链；只放行 http(s) / mailto，避免 `javascript:` 之类被系统当命令执行。
 fn open_url(url: &str) -> bool {
@@ -738,6 +745,7 @@ fn menu_items(s: &State, menu: MenuId) -> Vec<MenuItem> {
         MenuId::File => vec![
             mi("新建", "Ctrl+N", "new-file"),
             mi("新建标签页", "Ctrl+T", "new-tab"),
+            mi("新建窗口", "Ctrl+Shift+N", "new-window"),
             mi("打开文件…", "Ctrl+O", "open-file"),
             mi("打开文件夹…", "Ctrl+Shift+O", "open-folder"),
             MenuItem {
@@ -911,7 +919,6 @@ struct UiHits {
 struct State {
     docs: Vec<Doc>,
     active: usize,
-    next_id: u64,
     mode: Mode,
     theme: ThemeMode,
     system_dark: bool,
@@ -948,6 +955,7 @@ struct State {
     toast_until: Option<Instant>,
     toast_gen: u64,
     event_proxy: Option<EventLoopProxy<AppEvent>>,
+    event_window: Option<WindowId>,
     outline_active: usize,
     layout: Option<DocLayout>,
     preedit: String,
@@ -957,6 +965,8 @@ struct State {
     scroll_to_caret: bool,
     hits: UiHits,
     window_size: (f32, f32),
+    window_pos: Option<(f32, f32)>,
+    window_maximized: bool,
     scale: f32,
 }
 
@@ -965,7 +975,6 @@ impl State {
         let mut state = Self {
             docs: Vec::new(),
             active: 0,
-            next_id: 1,
             mode: Mode::Wysiwyg,
             theme: ThemeMode::System,
             system_dark: false,
@@ -1002,6 +1011,7 @@ impl State {
             toast_until: None,
             toast_gen: 0,
             event_proxy: None,
+            event_window: None,
             outline_active: 0,
             layout: None,
             preedit: String::new(),
@@ -1011,6 +1021,8 @@ impl State {
             scroll_to_caret: false,
             hits: UiHits::default(),
             window_size: (1200.0, 820.0),
+            window_pos: None,
+            window_maximized: false,
             scale: 1.0,
         };
         let id = state.alloc_id();
@@ -1019,9 +1031,7 @@ impl State {
     }
 
     fn alloc_id(&mut self) -> u64 {
-        let next = self.next_id;
-        self.next_id += 1;
-        next
+        NEXT_DOC_ID.fetch_add(1, Ordering::Relaxed)
     }
     fn active_index(&self) -> usize {
         self.active.min(self.docs.len().saturating_sub(1))
@@ -1093,11 +1103,11 @@ impl State {
         self.toast_until = Some(Instant::now() + Duration::from_secs(3));
         self.toast_gen = self.toast_gen.wrapping_add(1);
         let token = self.toast_gen;
-        if let Some(proxy) = &self.event_proxy {
+        if let (Some(proxy), Some(window)) = (&self.event_proxy, self.event_window) {
             let proxy = proxy.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_secs(3));
-                let _ = proxy.send_event(AppEvent::ToastExpired(token));
+                let _ = proxy.send_event(AppEvent::ToastExpired { window, token });
             });
         }
     }
@@ -1140,6 +1150,9 @@ impl State {
             workspace: self.ws_root.as_ref().map(|r| r.path.clone()),
             win_w: Some(self.window_size.0),
             win_h: Some(self.window_size.1),
+            win_x: self.window_pos.map(|p| p.0),
+            win_y: self.window_pos.map(|p| p.1),
+            maximized: self.window_maximized,
         }
     }
     /// 启动时读取本机配置（偏好 / 主题 / 最近打开 / 工作区 / 窗口尺寸）。
@@ -1172,6 +1185,10 @@ impl State {
         if let Some(h) = cfg.win_h {
             self.window_size.1 = h.clamp(480.0, 6000.0);
         }
+        if let (Some(x), Some(y)) = (cfg.win_x, cfg.win_y) {
+            self.window_pos = Some((x, y));
+        }
+        self.window_maximized = cfg.maximized;
         if let Some(ws) = cfg.workspace {
             let p = PathBuf::from(&ws);
             if p.is_dir() {
@@ -1182,10 +1199,6 @@ impl State {
             .into_iter()
             .filter(|p| p.is_file())
             .collect();
-    }
-    fn save_persisted(&self) {
-        let _ = persist::save_config(&self.stored_config());
-        let _ = persist::save_recent(&self.recent);
     }
     /// 外部修改检测：对比磁盘指纹，变了只提示一次、不自动重载。
     fn check_external(&mut self) -> bool {
@@ -4401,6 +4414,7 @@ fn paint_dialog(p: &mut Painter<'_>, s: &State, g: &Geom, kind: DialogKind, hits
                     "文件",
                     &[
                         ("Ctrl+N", "新建"),
+                        ("Ctrl+Shift+N", "新建窗口"),
                         ("Ctrl+O", "打开文件…"),
                         ("Ctrl+S", "保存"),
                         ("Ctrl+Shift+S", "另存为…"),
@@ -5933,9 +5947,11 @@ struct WindowApp {
     modifiers: ModifiersState,
     cursor: (f32, f32),
     cursor_physical: (f64, f64),
+    /// 本窗口应当关闭（由根 ApplicationHandler 移除窗口；最后一个关闭时退出进程）。
     should_exit: bool,
+    /// 首个窗口：负责把窗口几何写入配置，其余窗口只写共享偏好。
+    is_primary: bool,
     last_title_click: Option<Instant>,
-    initial_file: Option<PathBuf>,
     scene_cache: Option<Scene>,
     needs_repaint: bool,
     desired_x: Option<f32>,
@@ -5947,15 +5963,20 @@ struct WindowApp {
 }
 
 impl WindowApp {
-    fn new(initial_file: Option<PathBuf>) -> Self {
+    /// 初始化单个窗口的状态机。`show_recovery` 只在首个窗口为真，
+    /// 避免新开窗口时重复弹「恢复未保存副本」。
+    fn new(proxy: EventLoopProxy<AppEvent>, is_primary: bool, show_recovery: bool) -> Self {
         let mut state = State::new();
+        state.event_proxy = Some(proxy);
         state.load_persisted();
         let saved_cfg = state.stored_config();
         let saved_recent = state.recent.clone();
-        let recovered = persist::list_backups();
-        if !recovered.is_empty() {
-            state.confirm = Some(ConfirmState::recover(recovered.len()));
-            state.pending_recovery = recovered;
+        if show_recovery {
+            let recovered = persist::list_backups();
+            if !recovered.is_empty() {
+                state.confirm = Some(ConfirmState::recover(recovered.len()));
+                state.pending_recovery = recovered;
+            }
         }
         let now = Instant::now();
         Self {
@@ -5966,8 +5987,8 @@ impl WindowApp {
             cursor: (0.0, 0.0),
             cursor_physical: (0.0, 0.0),
             should_exit: false,
+            is_primary,
             last_title_click: None,
-            initial_file,
             scene_cache: None,
             needs_repaint: true,
             desired_x: None,
@@ -5976,6 +5997,193 @@ impl WindowApp {
             last_config_sync: now,
             saved_cfg,
             saved_recent,
+        }
+    }
+
+    /// 创建系统窗口与 GPU 表面。`spawn` 为新窗口的级联位置与尺寸（逻辑像素）。
+    fn create(
+        event_loop: &ActiveEventLoop,
+        initial_file: Option<PathBuf>,
+        proxy: EventLoopProxy<AppEvent>,
+        is_primary: bool,
+        show_recovery: bool,
+        spawn: Option<(f32, f32, f32, f32)>,
+    ) -> Self {
+        let mut app = Self::new(proxy, is_primary, show_recovery);
+        if let Some((x, y, w, h)) = spawn {
+            app.state.window_pos = Some((x, y));
+            app.state.window_size = (w, h);
+            if !is_primary {
+                app.state.window_maximized = false;
+            }
+        } else if !is_primary {
+            app.state.window_pos = None;
+            app.state.window_maximized = false;
+        }
+        let (win_w, win_h) = app.state.window_size;
+        let mut attrs = Window::default_attributes()
+            .with_title(APP_NAME)
+            .with_inner_size(LogicalSize::new(win_w, win_h))
+            .with_min_inner_size(LogicalSize::new(760.0, 480.0))
+            .with_decorations(false);
+        if let Some((x, y)) = app.state.window_pos {
+            attrs = attrs.with_position(LogicalPosition::new(x, y));
+        }
+        // 无边框窗口在支持的平台启用系统窗口阴影：
+        // Windows 用 DWM 的 undecorated shadow，macOS 用 NSWindow.hasShadow。
+        // 其余平台（X11 / Wayland）由窗口管理器 / 合成器决定是否给阴影。
+        #[cfg(target_os = "windows")]
+        {
+            use winit::platform::windows::WindowAttributesExtWindows;
+            attrs = attrs.with_undecorated_shadow(true);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use winit::platform::macos::WindowAttributesExtMacOS;
+            attrs = attrs.with_has_shadow(true);
+        }
+        let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
+        window.set_ime_allowed(true);
+        let scale = window.scale_factor() as f32;
+        if let Some(theme) = window.theme() {
+            app.state.system_dark = theme == winit::window::Theme::Dark;
+        }
+        let size = window.inner_size();
+        app.state.scale = scale;
+        let actual = (size.width as f32 / scale, size.height as f32 / scale);
+        if !app.state.window_maximized {
+            app.state.window_size = actual;
+        }
+        if app.state.window_pos.is_none() {
+            if let Ok(pos) = window.outer_position() {
+                app.state.window_pos = Some((pos.x as f32 / scale, pos.y as f32 / scale));
+            }
+        }
+        app.state.event_window = Some(window.id());
+        if app.state.window_maximized {
+            window.set_maximized(true);
+        }
+        if let Some(path) = initial_file {
+            app.state.open_path(path);
+        }
+        let gpu = create_window_gpu(window.clone());
+        app.gpu = Some(gpu);
+        app.window = Some(window);
+        app.needs_repaint = true;
+        app.request_redraw();
+        app
+    }
+
+    /// 把本窗口相对上次快照改过的字段覆盖到最新磁盘配置上：
+    /// 共享偏好（主题 / 字体 / 工作区等）互相保留，窗口几何只有主窗口负责写。
+    fn merge_save_config(&self, local: &persist::StoredConfig) {
+        let base = &self.saved_cfg;
+        let mut next = persist::load_config();
+        let mut changed = false;
+        if local.theme != base.theme {
+            next.theme = local.theme.clone();
+            changed = true;
+        }
+        if local.font != base.font {
+            next.font = local.font.clone();
+            changed = true;
+        }
+        if local.font_size != base.font_size {
+            next.font_size = local.font_size;
+            changed = true;
+        }
+        if local.width != base.width {
+            next.width = local.width;
+            changed = true;
+        }
+        if local.tab_width != base.tab_width {
+            next.tab_width = local.tab_width;
+            changed = true;
+        }
+        if local.startup_view != base.startup_view {
+            next.startup_view = local.startup_view.clone();
+            changed = true;
+        }
+        if local.autosave != base.autosave {
+            next.autosave = local.autosave;
+            changed = true;
+        }
+        if local.workspace != base.workspace {
+            next.workspace = local.workspace.clone();
+            changed = true;
+        }
+        if self.is_primary {
+            if local.win_w != base.win_w {
+                next.win_w = local.win_w;
+                changed = true;
+            }
+            if local.win_h != base.win_h {
+                next.win_h = local.win_h;
+                changed = true;
+            }
+            if local.win_x != base.win_x {
+                next.win_x = local.win_x;
+                changed = true;
+            }
+            if local.win_y != base.win_y {
+                next.win_y = local.win_y;
+                changed = true;
+            }
+            if local.maximized != base.maximized {
+                next.maximized = local.maximized;
+                changed = true;
+            }
+        }
+        if changed {
+            let _ = persist::save_config(&next);
+        }
+    }
+
+    /// 同步共享配置与最近打开：只写本窗口改动的字段，最近打开与磁盘合并。
+    fn sync_persisted(&mut self) {
+        let local = self.state.stored_config();
+        self.merge_save_config(&local);
+        self.saved_cfg = local;
+        let disk = persist::load_recent();
+        if self.state.recent != self.saved_recent {
+            let mut merged = self.state.recent.clone();
+            for p in disk {
+                if !merged.iter().any(|x| same_path(x, &p)) {
+                    merged.push(p);
+                }
+            }
+            merged.truncate(10);
+            let _ = persist::save_recent(&merged);
+            self.state.recent = merged.clone();
+            self.saved_recent = merged;
+        } else if disk != self.saved_recent {
+            self.state.recent = disk.clone();
+            self.saved_recent = disk;
+        }
+    }
+
+    /// 窗口关闭时立即落盘。
+    fn save_persisted(&mut self) {
+        let local = self.state.stored_config();
+        self.merge_save_config(&local);
+        self.saved_cfg = local;
+        let mut merged = self.state.recent.clone();
+        for p in persist::load_recent() {
+            if !merged.iter().any(|x| same_path(x, &p)) {
+                merged.push(p);
+            }
+        }
+        merged.truncate(10);
+        let _ = persist::save_recent(&merged);
+        self.state.recent = merged.clone();
+        self.saved_recent = merged;
+    }
+
+    /// 请求事件循环新建一个独立窗口（可选携带要打开的文件）。
+    fn open_new_window(&mut self, initial_file: Option<PathBuf>) {
+        self.save_persisted();
+        if let Some(proxy) = &self.state.event_proxy {
+            let _ = proxy.send_event(AppEvent::NewWindow { initial_file });
         }
     }
 
@@ -6000,15 +6208,7 @@ impl WindowApp {
         }
         if now.duration_since(self.last_config_sync) >= Duration::from_millis(1000) {
             self.last_config_sync = now;
-            let cfg = self.state.stored_config();
-            if cfg != self.saved_cfg {
-                let _ = persist::save_config(&cfg);
-                self.saved_cfg = cfg;
-            }
-            if self.state.recent != self.saved_recent {
-                let _ = persist::save_recent(&self.state.recent);
-                self.saved_recent = self.state.recent.clone();
-            }
+            self.sync_persisted();
         }
         if now.duration_since(self.last_periodic) >= Duration::from_secs(5) {
             self.last_periodic = now;
@@ -6240,7 +6440,7 @@ impl WindowApp {
                     ConfirmKind::CloseWindow => {
                         let ok = self.save_dirty_all();
                         if ok {
-                            self.state.save_persisted();
+                            self.save_persisted();
                             self.should_exit = true;
                         }
                     }
@@ -6273,7 +6473,7 @@ impl WindowApp {
                         for d in &self.state.docs {
                             persist::remove_backup(d.path.as_deref(), d.id);
                         }
-                        self.state.save_persisted();
+                        self.save_persisted();
                         self.should_exit = true;
                     }
                     ConfirmKind::CloseTab(i) => self.state.close_doc_now(i),
@@ -6300,6 +6500,7 @@ impl WindowApp {
         match action {
             "new-file" => self.state.new_file(),
             "new-tab" => self.state.new_tab(),
+            "new-window" => self.open_new_window(None),
             "open-file" => self.state.open_file_dialog(),
             "open-folder" => self.state.open_folder_dialog(),
             "save" => self.state.save_active(false),
@@ -6921,7 +7122,7 @@ impl WindowApp {
                 match ch.as_str() {
                     "s" => self.run_action(if shift { "save-as" } else { "save" }),
                     "o" => self.run_action(if shift { "open-folder" } else { "open-file" }),
-                    "n" => self.run_action("new-file"),
+                    "n" => self.run_action(if shift { "new-window" } else { "new-file" }),
                     "t" => self.run_action("new-tab"),
                     "w" => self.run_action("close-tab"),
                     "r" => self.run_action("reload-file"),
@@ -7294,68 +7495,8 @@ impl WindowApp {
     }
 }
 
-impl ApplicationHandler<AppEvent> for WindowApp {
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: AppEvent) {
-        let _ = _event_loop;
-        match event {
-            AppEvent::ToastExpired(token) => {
-                if token == self.state.toast_gen && !self.state.toast.is_empty() {
-                    self.state.toast.clear();
-                    self.state.toast_until = None;
-                    self.invalidate();
-                }
-            }
-        }
-    }
-
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
-        let (win_w, win_h) = self.state.window_size;
-        let mut attrs = Window::default_attributes()
-            .with_title(APP_NAME)
-            .with_inner_size(LogicalSize::new(win_w, win_h))
-            .with_min_inner_size(LogicalSize::new(760.0, 480.0))
-            .with_decorations(false);
-        // 无边框窗口在支持的平台启用系统窗口阴影：
-        // Windows 用 DWM 的 undecorated shadow，macOS 用 NSWindow.hasShadow。
-        // 其余平台（X11 / Wayland）由窗口管理器 / 合成器决定是否给阴影。
-        #[cfg(target_os = "windows")]
-        {
-            use winit::platform::windows::WindowAttributesExtWindows;
-            attrs = attrs.with_undecorated_shadow(true);
-        }
-        #[cfg(target_os = "macos")]
-        {
-            use winit::platform::macos::WindowAttributesExtMacOS;
-            attrs = attrs.with_has_shadow(true);
-        }
-        let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
-        window.set_ime_allowed(true);
-        let scale = window.scale_factor() as f32;
-        if let Some(theme) = window.theme() {
-            self.state.system_dark = theme == winit::window::Theme::Dark;
-        }
-        let size = window.inner_size();
-        self.state.scale = scale;
-        self.state.window_size = (size.width as f32 / scale, size.height as f32 / scale);
-        if let Some(path) = self.initial_file.take() {
-            self.state.open_path(path);
-        }
-        let gpu = create_window_gpu(window.clone());
-        self.gpu = Some(gpu);
-        self.window = Some(window);
-        self.needs_repaint = true;
-        self.request_redraw();
-    }
-
-    fn window_event(
-        &mut self,
-        _event_loop: &ActiveEventLoop,
-        _window_id: WindowId,
-        event: WindowEvent,
-    ) {
+impl WindowApp {
+    fn handle_window_event(&mut self, event: WindowEvent) {
         let Some(window) = self.window.clone() else {
             return;
         };
@@ -7364,17 +7505,33 @@ impl ApplicationHandler<AppEvent> for WindowApp {
             WindowEvent::Resized(size) => {
                 let scale = window.scale_factor() as f32;
                 self.state.scale = scale;
-                self.state.window_size = (size.width as f32 / scale, size.height as f32 / scale);
+                let maximized = window.is_maximized();
+                if maximized {
+                    self.state.window_maximized = true;
+                } else {
+                    self.state.window_maximized = false;
+                    self.state.window_size =
+                        (size.width as f32 / scale, size.height as f32 / scale);
+                }
                 if let Some(gpu) = &mut self.gpu {
                     gpu.resize(size.width, size.height);
                 }
                 self.invalidate();
             }
+            WindowEvent::Moved(pos) => {
+                if !window.is_maximized() {
+                    let scale = window.scale_factor() as f32;
+                    self.state.window_pos = Some((pos.x as f32 / scale, pos.y as f32 / scale));
+                }
+            }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 let scale = scale_factor as f32;
                 self.state.scale = scale;
                 let size = window.inner_size();
-                self.state.window_size = (size.width as f32 / scale, size.height as f32 / scale);
+                if !self.state.window_maximized && !window.is_maximized() {
+                    self.state.window_size =
+                        (size.width as f32 / scale, size.height as f32 / scale);
+                }
                 if let Some(gpu) = &mut self.gpu {
                     gpu.resize(size.width, size.height);
                 }
@@ -7475,43 +7632,259 @@ impl ApplicationHandler<AppEvent> for WindowApp {
             _ => {}
         }
     }
+}
 
-    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        self.tick();
-        let scrolling = self.drag_autoscroll();
-        if self.should_exit {
-            let cfg = self.state.stored_config();
-            if cfg != self.saved_cfg {
-                let _ = persist::save_config(&cfg);
+/// 进程主应用：持有所有独立窗口，并把系统事件分发到对应窗口。
+struct App {
+    windows: HashMap<WindowId, WindowApp>,
+    order: Vec<WindowId>,
+    active: Option<WindowId>,
+    primary_window: Option<WindowId>,
+    proxy: EventLoopProxy<AppEvent>,
+    initial_file: Option<PathBuf>,
+    started: bool,
+    config_dir: PathBuf,
+    spawn_count: u32,
+    /// 持有单实例文件锁直到进程退出（drop 时释放）。
+    _single: Option<single_instance::Primary>,
+}
+
+impl App {
+    fn new(
+        proxy: EventLoopProxy<AppEvent>,
+        initial_file: Option<PathBuf>,
+        primary: single_instance::Primary,
+        config_dir: PathBuf,
+    ) -> Self {
+        Self {
+            windows: HashMap::new(),
+            order: Vec::new(),
+            active: None,
+            primary_window: None,
+            proxy,
+            initial_file,
+            started: false,
+            config_dir,
+            spawn_count: 0,
+            _single: Some(primary),
+        }
+    }
+
+    /// 计算新窗口的级联位置与尺寸（相对当前活动窗口右下偏移 28px）。
+    fn cascade_spawn(&mut self) -> Option<(f32, f32, f32, f32)> {
+        let id = self
+            .active
+            .filter(|id| self.windows.contains_key(id))
+            .or_else(|| self.order.last().copied())?;
+        let app = self.windows.get(&id)?;
+        let w = app.state.window_size.0.max(760.0);
+        let h = app.state.window_size.1.max(480.0);
+        let (x, y) = app
+            .state
+            .window_pos
+            .or_else(|| {
+                app.window.as_ref().and_then(|window| {
+                    let scale = window.scale_factor() as f32;
+                    window
+                        .outer_position()
+                        .ok()
+                        .map(|p| (p.x as f32 / scale, p.y as f32 / scale))
+                })
+            })
+            .unwrap_or((80.0, 80.0));
+        let step = 28.0 * ((self.spawn_count % 8) as f32 + 1.0);
+        self.spawn_count = self.spawn_count.wrapping_add(1);
+        Some((x + step, y + step, w, h))
+    }
+
+    fn spawn_window(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        initial_file: Option<PathBuf>,
+        is_primary: bool,
+    ) {
+        let spawn = if is_primary {
+            None
+        } else {
+            self.cascade_spawn()
+        };
+        let app = WindowApp::create(
+            event_loop,
+            initial_file,
+            self.proxy.clone(),
+            is_primary,
+            is_primary,
+            spawn,
+        );
+        let Some(id) = app.window.as_ref().map(|w| w.id()) else {
+            return;
+        };
+        self.order.push(id);
+        self.windows.insert(id, app);
+        self.active = Some(id);
+        if is_primary {
+            self.primary_window = Some(id);
+        }
+        if let Some(app) = self.windows.get(&id) {
+            if let Some(window) = &app.window {
+                window.focus_window();
             }
-            if self.state.recent != self.saved_recent {
-                let _ = persist::save_recent(&self.state.recent);
+        }
+    }
+
+    fn focus_active(&self) {
+        let id = self
+            .active
+            .filter(|id| self.windows.contains_key(id))
+            .or_else(|| self.order.last().copied());
+        if let Some(id) = id {
+            if let Some(app) = self.windows.get(&id) {
+                if let Some(window) = &app.window {
+                    window.set_minimized(false);
+                    window.focus_window();
+                }
             }
+        }
+    }
+
+    /// 移除已请求关闭的窗口；最后一个窗口关闭时退出事件循环。
+    fn reap_closed(&mut self, event_loop: &ActiveEventLoop) {
+        let closed: Vec<WindowId> = self
+            .windows
+            .iter()
+            .filter(|(_, app)| app.should_exit)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in closed {
+            if let Some(mut app) = self.windows.remove(&id) {
+                app.save_persisted();
+            }
+            self.order.retain(|x| *x != id);
+            if self.active == Some(id) {
+                self.active = self.order.last().copied();
+            }
+            if self.primary_window == Some(id) {
+                let next = self.order.first().copied();
+                self.primary_window = next;
+                if let Some(next_id) = next {
+                    if let Some(app) = self.windows.get_mut(&next_id) {
+                        app.is_primary = true;
+                        // 以磁盘里上一任主窗口的几何作为基线，让本窗口下一拍
+                        // 把自己的真实位置 / 尺寸 / 最大化状态写进去。
+                        let disk = persist::load_config();
+                        app.saved_cfg.win_w = disk.win_w;
+                        app.saved_cfg.win_h = disk.win_h;
+                        app.saved_cfg.win_x = disk.win_x;
+                        app.saved_cfg.win_y = disk.win_y;
+                        app.saved_cfg.maximized = disk.maximized;
+                    }
+                }
+            }
+        }
+        if self.windows.is_empty() {
             event_loop.exit();
+        }
+    }
+}
+
+impl ApplicationHandler<AppEvent> for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.started {
             return;
         }
-        let mut wait = if scrolling {
-            Duration::from_millis(16)
-        } else {
-            Duration::from_millis(250)
-        };
-        // 有 Toast 在显示时把下一次唤醒卡到截止时间，保证 3 秒准时收起
-        if let Some(until) = self.state.toast_until {
-            let rem = until.saturating_duration_since(Instant::now());
-            if rem < wait {
-                wait = rem;
+        self.started = true;
+        let file = self.initial_file.take();
+        self.spawn_window(event_loop, file, true);
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppEvent) {
+        match event {
+            AppEvent::ToastExpired { window, token } => {
+                if let Some(app) = self.windows.get_mut(&window) {
+                    if token == app.state.toast_gen && !app.state.toast.is_empty() {
+                        app.state.toast.clear();
+                        app.state.toast_until = None;
+                        app.invalidate();
+                    }
+                }
             }
+            AppEvent::NewWindow { initial_file } => {
+                self.spawn_window(event_loop, initial_file, false);
+            }
+        }
+    }
+
+    fn window_event(
+        &mut self,
+        _event_loop: &ActiveEventLoop,
+        window_id: WindowId,
+        event: WindowEvent,
+    ) {
+        if let WindowEvent::Focused(true) = &event {
+            self.active = Some(window_id);
+        }
+        let Some(app) = self.windows.get_mut(&window_id) else {
+            return;
+        };
+        app.handle_window_event(event);
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        for request in single_instance::take_requests(&self.config_dir) {
+            match request {
+                Some(path) => self.spawn_window(event_loop, Some(path), false),
+                None => self.focus_active(),
+            }
+        }
+        let mut wait = Duration::from_millis(250);
+        for app in self.windows.values_mut() {
+            app.tick();
+            let scrolling = app.drag_autoscroll();
+            if app.should_exit {
+                continue;
+            }
+            let mut window_wait = if scrolling {
+                Duration::from_millis(16)
+            } else {
+                Duration::from_millis(250)
+            };
+            // 有 Toast 在显示时把下一次唤醒卡到截止时间，保证 3 秒准时收起
+            if let Some(until) = app.state.toast_until {
+                let rem = until.saturating_duration_since(Instant::now());
+                if rem < window_wait {
+                    window_wait = rem;
+                }
+            }
+            if window_wait < wait {
+                wait = window_wait;
+            }
+        }
+        self.reap_closed(event_loop);
+        if self.windows.is_empty() {
+            return;
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + wait));
     }
 }
 
-fn run_window(initial_file: Option<PathBuf>) -> Result<(), String> {
+fn run_application(initial_file: Option<PathBuf>) -> Result<(), String> {
+    let config_dir = persist::config_dir();
+    let primary = match single_instance::acquire(&config_dir).map_err(|e| e.to_string())? {
+        Some(primary) => primary,
+        None => {
+            // 已有实例在运行：把绝对路径发给它，后启动的进程直接退出。
+            // 路径必须按本进程的工作目录转绝对，否则主进程会按自己的 cwd 解析。
+            let abs = initial_file.map(|p| std::path::absolute(&p).unwrap_or(p));
+            single_instance::send_request(&config_dir, abs.as_deref())
+                .map_err(|e| e.to_string())?;
+            return Ok(());
+        }
+    };
     let event_loop = EventLoop::<AppEvent>::with_user_event()
         .build()
         .map_err(|e| e.to_string())?;
-    let mut app = WindowApp::new(initial_file);
-    app.state.event_proxy = Some(event_loop.create_proxy());
+    let proxy = event_loop.create_proxy();
+    let mut app = App::new(proxy, initial_file, primary, config_dir);
     event_loop.run_app(&mut app).map_err(|e| e.to_string())
 }
 
@@ -7684,6 +8057,9 @@ fn run_selftest() -> Result<(), String> {
         workspace: Some("C:\\work\\docs".into()),
         win_w: Some(1000.0),
         win_h: Some(700.0),
+        win_x: Some(120.0),
+        win_y: Some(80.0),
+        maximized: true,
     };
     persist::save_config(&cfg).map_err(|e| e.to_string())?;
     if persist::load_config() != cfg {
@@ -8282,6 +8658,54 @@ fn run_selftest() -> Result<(), String> {
             return Err(format!("state search hits {}", st.ws_search_hits.len()).into());
         }
     }
+    // 9) 多窗口与单实例：文档 id 跨窗口唯一、窗口几何持久化、文件锁与请求队列
+    {
+        let a = State::new();
+        let b = State::new();
+        if a.docs[0].id == b.docs[0].id {
+            return Err("doc ids must be unique across windows".into());
+        }
+        let mut restored = State::new();
+        restored.load_persisted();
+        if restored.window_pos != Some((120.0, 80.0)) || !restored.window_maximized {
+            return Err("window geometry persistence failed".into());
+        }
+        let inst_dir = tmp.join("instance");
+        let primary = single_instance::acquire(&inst_dir)
+            .map_err(|e| e.to_string())?
+            .ok_or("first instance should acquire lock")?;
+        if single_instance::acquire(&inst_dir)
+            .map_err(|e| e.to_string())?
+            .is_some()
+        {
+            return Err("second instance should be blocked by lock".into());
+        }
+        let fpath = tmp.join("second.md");
+        single_instance::send_request(&inst_dir, Some(&fpath)).map_err(|e| e.to_string())?;
+        single_instance::send_request(&inst_dir, None).map_err(|e| e.to_string())?;
+        let reqs = single_instance::take_requests(&inst_dir);
+        if reqs.len() != 2
+            || !reqs.iter().any(|r| r.as_deref() == Some(fpath.as_path()))
+            || !reqs.iter().any(|r| r.is_none())
+        {
+            return Err(format!("single instance requests wrong: {reqs:?}").into());
+        }
+        drop(primary);
+        let primary2 = single_instance::acquire(&inst_dir)
+            .map_err(|e| e.to_string())?
+            .ok_or("lock should be reacquirable after drop")?;
+        drop(primary2);
+        let req_dir = inst_dir.join("instance-requests");
+        std::fs::create_dir_all(&req_dir).map_err(|e| e.to_string())?;
+        std::fs::write(req_dir.join("stale.req"), "stale").map_err(|e| e.to_string())?;
+        let primary3 = single_instance::acquire(&inst_dir)
+            .map_err(|e| e.to_string())?
+            .ok_or("third acquire failed")?;
+        if !single_instance::take_requests(&inst_dir).is_empty() {
+            return Err("stale requests should be cleared on acquire".into());
+        }
+        drop(primary3);
+    }
     persist::set_config_dir(None);
     let _ = std::fs::remove_dir_all(&tmp);
 
@@ -8356,7 +8780,7 @@ fn main() {
         }
         return;
     }
-    if let Err(e) = run_window(file) {
+    if let Err(e) = run_application(file) {
         eprintln!("window failed: {e}");
         std::process::exit(1);
     }
