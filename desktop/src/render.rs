@@ -5,6 +5,8 @@ use glyphon::{
     Attrs, Buffer, Cache, Color as GColor, FontSystem, Metrics, Resolution, Shaping, SwashCache,
     TextArea, TextAtlas, TextBounds, TextRenderer, Viewport,
 };
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use winit::window::Window;
 
@@ -45,9 +47,19 @@ pub struct TextDraw {
     pub color: GColor,
 }
 
+#[derive(Clone, Debug)]
+pub struct ImageDraw {
+    pub path: PathBuf,
+    /// 逻辑坐标 [x, y, w, h]
+    pub rect: [f32; 4],
+    /// 逻辑坐标裁剪区 [x, y, w, h]
+    pub clip: [f32; 4],
+}
+
 pub struct Layer {
     pub shapes: Vec<ShapeInst>,
     pub texts: Vec<TextDraw>,
+    pub images: Vec<ImageDraw>,
 }
 
 impl Default for Layer {
@@ -55,6 +67,7 @@ impl Default for Layer {
         Self {
             shapes: Vec::new(),
             texts: Vec::new(),
+            images: Vec::new(),
         }
     }
 }
@@ -133,6 +146,27 @@ impl Scene {
     pub fn text(&mut self, layer: usize, draw: TextDraw) {
         self.layers[layer].texts.push(draw);
     }
+
+    /// 绘制一张图片（逻辑坐标；裁剪区由片元着色器裁掉）。
+    pub fn image(
+        &mut self,
+        layer: usize,
+        path: PathBuf,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        clip: [f32; 4],
+    ) {
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        self.layers[layer].images.push(ImageDraw {
+            path,
+            rect: [x, y, w, h],
+            clip,
+        });
+    }
 }
 
 const SHADER: &str = r#"
@@ -188,6 +222,62 @@ fn fs(i: VOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+struct ImageInst {
+    rect: [f32; 4],
+    clip: [f32; 4],
+}
+
+const IMAGE_SHADER: &str = r#"
+struct Globals {
+    resolution: vec2<f32>,
+    _pad: vec2<f32>,
+};
+@group(0) @binding(0) var<uniform> globals: Globals;
+@group(1) @binding(0) var tex: texture_2d<f32>;
+@group(1) @binding(1) var samp: sampler;
+
+struct Inst {
+    @location(0) rect: vec4<f32>,
+    @location(1) clip: vec4<f32>,
+};
+
+struct VOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) clip: vec4<f32>,
+};
+
+@vertex
+fn vs(@builtin(vertex_index) vi: u32, inst: Inst) -> VOut {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0),
+        vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
+    );
+    let c = corners[vi];
+    let p = inst.rect.xy + c * inst.rect.zw;
+    let ndc = vec2<f32>(
+        p.x / globals.resolution.x * 2.0 - 1.0,
+        1.0 - p.y / globals.resolution.y * 2.0,
+    );
+    var o: VOut;
+    o.pos = vec4<f32>(ndc, 0.0, 1.0);
+    o.uv = c;
+    o.clip = inst.clip;
+    return o;
+}
+
+@fragment
+fn fs(i: VOut) -> @location(0) vec4<f32> {
+    let c = i.clip;
+    if (i.pos.x < c.x || i.pos.y < c.y || i.pos.x > c.x + c.z || i.pos.y > c.y + c.w) {
+        return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    }
+    return textureSample(tex, samp, i.uv);
+}
+"#;
+
 pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
@@ -197,6 +287,13 @@ pub struct Gpu {
     globals_bg: wgpu::BindGroup,
     shape_bufs: [wgpu::Buffer; LAYER_COUNT],
     shape_caps: [u64; LAYER_COUNT],
+    image_pipeline: wgpu::RenderPipeline,
+    image_bgl: wgpu::BindGroupLayout,
+    image_bufs: [wgpu::Buffer; LAYER_COUNT],
+    image_caps: [u64; LAYER_COUNT],
+    image_cache: HashMap<PathBuf, Option<wgpu::BindGroup>>,
+    image_fps: HashMap<PathBuf, (u64, u128)>,
+    sampler: wgpu::Sampler,
     pub font_system: FontSystem,
     pub swash_cache: SwashCache,
     viewport: Viewport,
@@ -325,6 +422,106 @@ impl Gpu {
         });
         let shape_caps = [4096u64; LAYER_COUNT];
 
+        // ---- 图片纹理管线 ----
+        let image_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("image shader"),
+            source: wgpu::ShaderSource::Wgsl(IMAGE_SHADER.into()),
+        });
+        let image_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("image texture layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let image_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("image pipeline layout"),
+                bind_group_layouts: &[Some(&globals_layout), Some(&image_bgl)],
+                immediate_size: 0,
+            });
+        let image_attrs = [
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 0,
+                shader_location: 0,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 16,
+                shader_location: 1,
+            },
+        ];
+        let image_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("image pipeline"),
+            layout: Some(&image_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &image_shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<ImageInst>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &image_attrs,
+                })],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &image_shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("image sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let image_bufs = std::array::from_fn(|i| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(match i {
+                    0 => "image instances base",
+                    1 => "image instances popup",
+                    _ => "image instances modal",
+                }),
+                size: 4096,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
+        let image_caps = [4096u64; LAYER_COUNT];
+
         let font_system = FontSystem::new();
         let swash_cache = SwashCache::new();
         let cache = Cache::new(&device);
@@ -332,7 +529,12 @@ impl Gpu {
         let atlases = std::array::from_fn(|_| TextAtlas::new(&device, &queue, &cache, format));
         let mut atlases = atlases;
         let text_renderers = std::array::from_fn(|i| {
-            TextRenderer::new(&mut atlases[i], &device, wgpu::MultisampleState::default(), None)
+            TextRenderer::new(
+                &mut atlases[i],
+                &device,
+                wgpu::MultisampleState::default(),
+                None,
+            )
         });
 
         Self {
@@ -344,6 +546,13 @@ impl Gpu {
             globals_bg,
             shape_bufs,
             shape_caps,
+            image_pipeline,
+            image_bgl,
+            image_bufs,
+            image_caps,
+            image_cache: HashMap::new(),
+            image_fps: HashMap::new(),
+            sampler,
             font_system,
             swash_cache,
             viewport,
@@ -356,12 +565,7 @@ impl Gpu {
 
     pub fn update_resolution(&mut self, physical_w: u32, physical_h: u32) {
         self.resolution = (physical_w.max(1), physical_h.max(1));
-        let data: [f32; 4] = [
-            physical_w.max(1) as f32,
-            physical_h.max(1) as f32,
-            0.0,
-            0.0,
-        ];
+        let data: [f32; 4] = [physical_w.max(1) as f32, physical_h.max(1) as f32, 0.0, 0.0];
         self.queue
             .write_buffer(&self.globals_buf, 0, bytemuck::cast_slice(&data));
     }
@@ -396,6 +600,63 @@ impl Gpu {
             if !bytes.is_empty() {
                 self.queue.write_buffer(&self.shape_bufs[layer], 0, bytes);
             }
+        }
+
+        // 上传图片实例（逻辑坐标 → 物理像素），并解码 / 缓存纹理
+        let s = scene.scale;
+        for layer in 0..LAYER_COUNT {
+            let insts: Vec<ImageInst> = scene.layers[layer]
+                .images
+                .iter()
+                .map(|img| ImageInst {
+                    rect: [
+                        img.rect[0] * s,
+                        img.rect[1] * s,
+                        img.rect[2] * s,
+                        img.rect[3] * s,
+                    ],
+                    clip: [
+                        img.clip[0] * s,
+                        img.clip[1] * s,
+                        img.clip[2] * s,
+                        img.clip[3] * s,
+                    ],
+                })
+                .collect();
+            let bytes: &[u8] = bytemuck::cast_slice(&insts);
+            if self.image_caps[layer] < bytes.len() as u64 {
+                let size = shape_buf_size(bytes.len() as u64);
+                self.image_bufs[layer] = self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("image instances"),
+                    size,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                self.image_caps[layer] = size;
+            }
+            if !bytes.is_empty() {
+                self.queue.write_buffer(&self.image_bufs[layer], 0, bytes);
+            }
+        }
+        let paths: Vec<PathBuf> = scene
+            .layers
+            .iter()
+            .flat_map(|l| l.images.iter().map(|i| i.path.clone()))
+            .collect();
+        for path in paths {
+            let fp = image_file_fp(&path);
+            if self.image_cache.contains_key(&path) && self.image_fps.get(&path) == Some(&fp) {
+                continue;
+            }
+            self.image_fps.insert(path.clone(), fp);
+            let entry = decode_image_bind_group(
+                &self.device,
+                &self.queue,
+                &self.image_bgl,
+                &self.sampler,
+                &path,
+            );
+            self.image_cache.insert(path, entry);
         }
 
         // 准备文本
@@ -446,6 +707,19 @@ impl Gpu {
 
     pub fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, scene: &'a Scene) {
         for layer in 0..LAYER_COUNT {
+            // 图片先画（正文底层），选区和文字再覆盖其上
+            let images = &scene.layers[layer].images;
+            if !images.is_empty() {
+                pass.set_pipeline(&self.image_pipeline);
+                pass.set_bind_group(0, &self.globals_bg, &[]);
+                pass.set_vertex_buffer(0, self.image_bufs[layer].slice(..));
+                for (i, img) in images.iter().enumerate() {
+                    if let Some(Some(bg)) = self.image_cache.get(&img.path) {
+                        pass.set_bind_group(1, bg, &[]);
+                        pass.draw(0..6, i as u32..i as u32 + 1);
+                    }
+                }
+            }
             let shapes = &scene.layers[layer].shapes;
             if !shapes.is_empty() {
                 pass.set_pipeline(&self.shape_pipeline);
@@ -537,8 +811,7 @@ impl WindowGpu {
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
                 return Ok(());
             }
-            wgpu::CurrentSurfaceTexture::Outdated
-            | wgpu::CurrentSurfaceTexture::Suboptimal(_) => {
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Suboptimal(_) => {
                 self.surface.configure(&self.gpu.device, &self.config);
                 return Ok(());
             }
@@ -597,6 +870,99 @@ impl WindowGpu {
         }
         Ok(())
     }
+}
+
+/// 图片文件的指纹（长度 + mtime 纳秒），文件改动后自动重新解码上传。
+fn image_file_fp(path: &std::path::Path) -> (u64, u128) {
+    let Ok(md) = std::fs::metadata(path) else {
+        return (0, 0);
+    };
+    let mtime = md
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    (md.len(), mtime)
+}
+
+/// 解码本地图片并上传成 GPU 纹理；失败返回 None（缓存成 None 避免每帧重试）。
+fn decode_image_bind_group(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    layout: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+    path: &std::path::Path,
+) -> Option<wgpu::BindGroup> {
+    let decoded = image::open(path).ok()?.to_rgba8();
+    let (w, h) = decoded.dimensions();
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("mdview image texture"),
+        size: wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    // write_texture 要求每行按 256 字节对齐，窄图需要手动补零
+    let unpadded = (w * 4) as usize;
+    let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize;
+    let padded = ((unpadded + align - 1) / align) * align;
+    let raw = decoded.as_raw();
+    let data: Vec<u8> = if padded == unpadded {
+        raw.clone()
+    } else {
+        let mut d = Vec::with_capacity(padded * h as usize);
+        for row in raw.chunks(unpadded) {
+            d.extend_from_slice(row);
+            d.resize(d.len() + (padded - unpadded), 0);
+        }
+        d
+    };
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        &data,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(padded as u32),
+            rows_per_image: Some(h),
+        },
+        wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+    );
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("mdview image bind group"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+        ],
+    });
+    Some(bg)
 }
 
 pub fn create_headless_gpu() -> Gpu {
@@ -714,7 +1080,8 @@ pub fn render_offscreen(gpu: &mut Gpu, scene: &Scene) -> Vec<u8> {
 }
 
 pub fn save_png(path: &str, rgba: &[u8], width: u32, height: u32) -> Result<(), String> {
-    image::save_buffer(path, rgba, width, height, image::ColorType::Rgba8).map_err(|e| e.to_string())
+    image::save_buffer(path, rgba, width, height, image::ColorType::Rgba8)
+        .map_err(|e| e.to_string())
 }
 
 /// 创建 cosmic-text 空 Buffer 的便捷函数（供 doc 布局使用）。

@@ -94,6 +94,10 @@ pub struct Palette {
     pub find_hit: Rgba,
     pub find_current: Rgba,
     pub shadow: Rgba,
+    pub syn_keyword: Rgba,
+    pub syn_string: Rgba,
+    pub syn_comment: Rgba,
+    pub syn_number: Rgba,
 }
 
 impl Palette {
@@ -137,6 +141,10 @@ impl Palette {
                 find_hit: hexa(0xd29922, 0.38),
                 find_current: hexa(0xffa657, 0.55),
                 shadow: hexa(0x000000, 0.45),
+                syn_keyword: hex(0xff7b72),
+                syn_string: hex(0xa5d6ff),
+                syn_comment: hex(0x8b949e),
+                syn_number: hex(0x79c0ff),
             }
         } else {
             Palette {
@@ -177,6 +185,10 @@ impl Palette {
                 find_hit: hexa(0xffc400, 0.35),
                 find_current: hexa(0xff8c00, 0.55),
                 shadow: hexa(0x000000, 0.18),
+                syn_keyword: hex(0xcf222e),
+                syn_string: hex(0x0a3069),
+                syn_comment: hex(0x6e7781),
+                syn_number: hex(0x0550ae),
             }
         }
     }
@@ -193,5 +205,10 @@ pub fn gc(c: Rgba) -> glyphon::Color {
         };
         (s * 255.0 + 0.5) as u8
     }
-    glyphon::Color::rgba(enc(c.r), enc(c.g), enc(c.b), (c.a.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)
+    glyphon::Color::rgba(
+        enc(c.r),
+        enc(c.g),
+        enc(c.b),
+        (c.a.clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+    )
 }

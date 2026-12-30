@@ -10,7 +10,11 @@
 #![forbid(unsafe_code)]
 
 mod doc;
+mod edit;
+mod images;
+mod persist;
 mod render;
+mod span_layout;
 mod theme;
 
 use std::collections::HashSet;
@@ -22,25 +26,80 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use doc::{
-    build_layout, hit_buffer_disp, map_disp_range_to_src, map_disp_to_src, parse_blocks,
-    render_inline, BlockKind, DocLayout, FontKind, InlineStyle, LayoutConfig,
+    BlockKind, DocLayout, FontKind, InlineStyle, LayoutConfig, build_layout, hit_buffer_disp,
+    map_disp_range_to_src, map_disp_to_src, parse_blocks, render_inline,
 };
 use encoding_rs::GB18030;
 use glyphon::{
     Attrs, Buffer, Color as GColor, Family, FontSystem, Metrics, Shaping, Style, Weight, Wrap,
 };
+use mdview_app::{AppState, Effect, FileStore, InlineKind, InsertKind, Message, ViewMode};
 use regex::RegexBuilder;
 use render::{
-    create_headless_gpu, create_window_gpu, render_offscreen, save_png, Gpu, Scene, TextDraw,
-    WindowGpu, LAYER_BASE, LAYER_MODAL, LAYER_POPUP,
+    Gpu, LAYER_BASE, LAYER_MODAL, LAYER_POPUP, Scene, TextDraw, WindowGpu, create_headless_gpu,
+    create_window_gpu, render_offscreen, save_png,
 };
-use theme::{gc, hex, hexa, white, Palette, Rgba};
+use theme::{Palette, Rgba, gc, hex, hexa, white};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, ResizeDirection, Window, WindowId};
+
+/// 事件循环的自定义事件：Toast 定时器线程到点后投递，保证不依赖 ControlFlow 定时唤醒。
+#[derive(Clone, Copy, Debug)]
+enum AppEvent {
+    ToastExpired(u64),
+}
+
+/// 用系统默认程序打开外链；只放行 http(s) / mailto，避免 `javascript:` 之类被系统当命令执行。
+fn open_url(url: &str) -> bool {
+    if !(url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:")) {
+        return false;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", url])
+            .spawn()
+            .is_ok()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").arg(url).spawn().is_ok()
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(url)
+            .spawn()
+            .is_ok()
+    }
+}
+
+/// 在系统文件管理器里打开目录。
+fn open_dir(path: &Path) -> bool {
+    let _ = fs::create_dir_all(path);
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(path)
+            .spawn()
+            .is_ok()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").arg(path).spawn().is_ok()
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(path)
+            .spawn()
+            .is_ok()
+    }
+}
 
 const APP_NAME: &str = "mdview";
 const TITLE_H: f32 = 30.0;
@@ -64,6 +123,20 @@ impl Enc {
             Enc::Utf8 => "UTF-8",
             Enc::Utf8Bom => "UTF-8 BOM",
             Enc::Gb18030 => "GB18030",
+        }
+    }
+    fn tag(self) -> &'static str {
+        match self {
+            Enc::Utf8 => "utf8",
+            Enc::Utf8Bom => "utf8bom",
+            Enc::Gb18030 => "gb18030",
+        }
+    }
+    fn from_tag(tag: &str) -> Self {
+        match tag {
+            "utf8bom" => Enc::Utf8Bom,
+            "gb18030" => Enc::Gb18030,
+            _ => Enc::Utf8,
         }
     }
 }
@@ -90,21 +163,119 @@ enum DialogKind {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ConfirmKind {
+    CloseWindow,
+    CloseTab(usize),
+    Reload,
+    RecoverBackups,
+}
+
+/// 需要用户做决定的确认框：关窗 / 关标签 / 重新加载 / 启动时恢复崩溃副本。
+#[derive(Clone)]
+struct ConfirmState {
+    kind: ConfirmKind,
+    title: String,
+    message: String,
+}
+
+impl ConfirmState {
+    fn close_window(count: usize) -> Self {
+        Self {
+            kind: ConfirmKind::CloseWindow,
+            title: "关闭窗口".into(),
+            message: format!("有 {count} 篇文档尚未保存，关闭窗口将丢失这些改动。"),
+        }
+    }
+    fn close_tab(index: usize, name: &str) -> Self {
+        Self {
+            kind: ConfirmKind::CloseTab(index),
+            title: "关闭标签页".into(),
+            message: format!("「{name}」有未保存的改动，关闭后将丢失。"),
+        }
+    }
+    fn reload(name: &str) -> Self {
+        Self {
+            kind: ConfirmKind::Reload,
+            title: "重新加载".into(),
+            message: format!("重新加载「{name}」会丢失当前未保存的改动。"),
+        }
+    }
+    fn recover(count: usize) -> Self {
+        Self {
+            kind: ConfirmKind::RecoverBackups,
+            title: "恢复未保存的副本".into(),
+            message: format!("上次退出时有 {count} 篇文档未保存，是否恢复？"),
+        }
+    }
+    /// (主按钮, 次按钮, 是否带取消)
+    fn buttons(&self) -> (&'static str, Option<&'static str>, bool) {
+        match self.kind {
+            ConfirmKind::CloseWindow | ConfirmKind::CloseTab(_) => {
+                ("保存并关闭", Some("不保存"), true)
+            }
+            ConfirmKind::Reload => ("重新加载", None, true),
+            ConfirmKind::RecoverBackups => ("恢复", Some("丢弃"), false),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum FocusField {
     Doc,
     Find,
     Replace,
 }
 
-#[derive(Clone)]
-struct Snapshot {
-    text: String,
-    anchor: usize,
-    focus: usize,
+/// 磁盘指纹：mtime 纳秒 + 文件长度，用来发现外部修改并挡掉自己保存触发的事件。
+type Fingerprint = (u128, u64);
+
+fn file_fingerprint(path: &Path) -> Option<Fingerprint> {
+    let md = fs::metadata(path).ok()?;
+    let mtime = md
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    Some((mtime, md.len()))
+}
+
+struct NoopStore;
+
+impl FileStore for NoopStore {
+    fn load(&self, _path: &Path) -> Result<String, mdview_app::AppError> {
+        Err(mdview_app::AppError::Io(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "noop store",
+        )))
+    }
+    fn save(&self, _path: &Path, _content: &str) -> Result<(), mdview_app::AppError> {
+        Err(mdview_app::AppError::Io(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "noop store",
+        )))
+    }
+    fn fingerprint(&self, _path: &Path) -> Result<mdview_app::Fingerprint, mdview_app::AppError> {
+        Err(mdview_app::AppError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "noop store",
+        )))
+    }
+}
+
+static NOOP_STORE: NoopStore = NoopStore;
+
+fn view_mode_of(mode: Mode) -> ViewMode {
+    match mode {
+        Mode::Wysiwyg => ViewMode::Wysiwyg,
+        Mode::Reading => ViewMode::Reading,
+        Mode::Source => ViewMode::Source,
+    }
 }
 
 struct Doc {
     id: u64,
+    app: AppState,
     path: Option<PathBuf>,
     text: String,
     saved: String,
@@ -112,41 +283,131 @@ struct Doc {
     anchor: usize,
     focus: usize,
     scroll_y: f32,
-    undo: Vec<Snapshot>,
-    redo: Vec<Snapshot>,
     revision: u64,
+    fingerprint: Option<Fingerprint>,
+    external_changed: bool,
+    crlf: bool,
+    source_active: bool,
 }
 
 impl Doc {
     fn untitled(id: u64) -> Self {
-        Self {
-            id,
-            path: None,
-            text: String::new(),
-            saved: String::new(),
-            encoding: Enc::Utf8,
-            anchor: 0,
-            focus: 0,
-            scroll_y: 0.0,
-            undo: Vec::new(),
-            redo: Vec::new(),
-            revision: 0,
-        }
+        Self::from_text(id, None, String::new(), Enc::Utf8)
     }
     fn from_text(id: u64, path: Option<PathBuf>, text: String, enc: Enc) -> Self {
-        Self {
+        let fingerprint = path.as_deref().and_then(file_fingerprint);
+        let app = AppState::open(&text, path.clone(), &NOOP_STORE);
+        let mut doc = Self {
             id,
+            app,
             path,
-            saved: text.clone(),
             text,
+            saved: String::new(),
             encoding: enc,
             anchor: 0,
             focus: 0,
             scroll_y: 0.0,
-            undo: Vec::new(),
-            redo: Vec::new(),
             revision: 0,
+            fingerprint,
+            external_changed: false,
+            crlf: false,
+            source_active: false,
+        };
+        doc.saved = doc.text.clone();
+        doc.sync_from_app();
+        doc
+    }
+    fn selection_bytes_of_app(&self) -> (usize, usize) {
+        let sel = self.app.selection;
+        let last = self.app.layout.stops().saturating_sub(1);
+        let byte_of = |stop: usize| -> usize {
+            self.app
+                .layout
+                .byte(stop.min(last))
+                .unwrap_or_else(|| self.text.len())
+        };
+        (byte_of(sel.anchor), byte_of(sel.head))
+    }
+    fn sync_from_app(&mut self) {
+        self.text = self.app.document.text();
+        self.revision = self.app.document.revision().0;
+        if !self.source_active {
+            let (a, h) = self.selection_bytes_of_app();
+            self.anchor = a;
+            self.focus = h;
+        } else {
+            self.anchor = clamp_char_boundary(&self.text, self.anchor.min(self.text.len()));
+            self.focus = clamp_char_boundary(&self.text, self.focus.min(self.text.len()));
         }
+    }
+    fn dispatch(&mut self, msg: Message) -> Vec<Effect> {
+        let effects = self.app.update(msg, &NOOP_STORE);
+        self.sync_from_app();
+        effects
+    }
+    fn send(&mut self, msg: Message) {
+        let _ = self.dispatch(msg);
+    }
+    /// 把选区按源码 byte 设置：WYSIWYG 交给停靠点表吸附，源码视图直接落 byte。
+    fn focus_byte_with(&mut self, byte: usize, extend: bool, gravity: mdview_markdown::Gravity) {
+        if self.source_active {
+            if extend {
+                self.focus = clamp_char_boundary(&self.text, byte.min(self.text.len()));
+            } else {
+                self.set_caret_bytes(byte);
+            }
+            return;
+        }
+        if let Some(stop) = self.app.layout.stop_at_byte(byte, gravity) {
+            self.send(Message::SetCaret { stop, extend });
+        }
+    }
+    fn select_bytes(&mut self, anchor: usize, head: usize) {
+        if self.source_active {
+            self.anchor = clamp_char_boundary(&self.text, anchor.min(self.text.len()));
+            self.focus = clamp_char_boundary(&self.text, head.min(self.text.len()));
+            return;
+        }
+        self.send(Message::Select { anchor, head });
+    }
+    fn set_caret_bytes(&mut self, byte: usize) {
+        self.select_bytes(byte, byte);
+    }
+    fn click_byte(&mut self, byte: usize, extend: bool) {
+        if self.source_active {
+            if extend {
+                self.focus = clamp_char_boundary(&self.text, byte.min(self.text.len()));
+            } else {
+                self.set_caret_bytes(byte);
+            }
+            return;
+        }
+        if extend {
+            if let Some(stop) = self
+                .app
+                .layout
+                .stop_at_byte(byte, mdview_markdown::Gravity::Upstream)
+            {
+                self.send(Message::SetCaret { stop, extend: true });
+            }
+        } else {
+            self.send(Message::Click { byte_offset: byte });
+        }
+    }
+    fn select_all(&mut self) {
+        if self.source_active {
+            self.anchor = 0;
+            self.focus = self.text.len();
+            return;
+        }
+        self.send(Message::SelectAll);
+    }
+    /// 写盘成功后同步已保存快照与磁盘指纹。
+    fn mark_saved(&mut self) {
+        self.saved = self.text.clone();
+        self.fingerprint = self.path.as_deref().and_then(file_fingerprint);
+        self.external_changed = false;
+        self.app.dirty = false;
     }
     fn name(&self) -> String {
         self.path
@@ -176,92 +437,90 @@ impl Doc {
         self.anchor = clamp_char_boundary(&self.text, self.anchor.min(len));
         self.focus = clamp_char_boundary(&self.text, self.focus.min(len));
     }
-    fn push_undo(&mut self) {
-        self.undo.push(Snapshot {
-            text: self.text.clone(),
-            anchor: self.anchor,
-            focus: self.focus,
+    fn source_edit(&mut self, range: Range<usize>, insert: &str) -> usize {
+        let len = self.text.len();
+        let s = clamp_char_boundary(&self.text, range.start.min(len));
+        let e = clamp_char_boundary(&self.text, range.end.max(s).min(len));
+        let cs = self.app.document.byte_to_char(s);
+        let ce = self.app.document.byte_to_char(e);
+        self.send(Message::Edit {
+            span: cs..ce,
+            insert: insert.to_string(),
         });
-        if self.undo.len() > 200 {
-            self.undo.remove(0);
-        }
-        self.redo.clear();
+        clamp_char_boundary(&self.text, s + insert.len())
     }
     fn insert_text(&mut self, s: &str) {
         if s.is_empty() {
             return;
         }
-        self.push_undo();
-        let range = self.selection();
-        self.text.replace_range(range.clone(), s);
-        let pos = range.start + s.len();
-        self.anchor = pos;
-        self.focus = pos;
-        self.revision = self.revision.saturating_add(1);
+        if self.source_active {
+            let range = self.selection();
+            let pos = self.source_edit(range, s);
+            self.anchor = pos;
+            self.focus = pos;
+            return;
+        }
+        self.send(Message::InsertText {
+            text: s.to_string(),
+        });
     }
     fn delete_backward(&mut self) {
-        if self.has_selection() {
-            self.push_undo();
-            let range = self.selection();
-            self.text.replace_range(range.clone(), "");
-            self.anchor = range.start;
-            self.focus = range.start;
-            self.revision = self.revision.saturating_add(1);
+        if self.source_active {
+            if self.has_selection() {
+                let range = self.selection();
+                let pos = self.source_edit(range, "");
+                self.anchor = pos;
+                self.focus = pos;
+            } else if self.focus > 0 {
+                let prev = prev_char_boundary(&self.text, self.focus);
+                let pos = self.source_edit(prev..self.focus, "");
+                self.anchor = pos;
+                self.focus = pos;
+            }
             return;
         }
-        if self.focus == 0 {
-            return;
-        }
-        let prev = prev_char_boundary(&self.text, self.focus);
-        self.push_undo();
-        self.text.replace_range(prev..self.focus, "");
-        self.anchor = prev;
-        self.focus = prev;
-        self.revision = self.revision.saturating_add(1);
+        self.send(Message::Backspace);
+        self.clamp();
     }
     fn delete_forward(&mut self) {
-        if self.has_selection() {
-            self.delete_backward();
+        if self.source_active {
+            if self.has_selection() {
+                self.delete_backward();
+            } else if self.focus < self.text.len() {
+                let next = next_char_boundary(&self.text, self.focus);
+                let pos = self.source_edit(self.focus..next, "");
+                self.anchor = pos;
+                self.focus = pos;
+            }
             return;
         }
-        if self.focus >= self.text.len() {
-            return;
-        }
-        let next = next_char_boundary(&self.text, self.focus);
-        self.push_undo();
-        self.text.replace_range(self.focus..next, "");
-        self.revision = self.revision.saturating_add(1);
+        self.send(Message::DeleteForward);
+        self.clamp();
     }
     fn undo(&mut self) {
-        if let Some(snap) = self.undo.pop() {
-            self.redo.push(Snapshot {
-                text: self.text.clone(),
-                anchor: self.anchor,
-                focus: self.focus,
-            });
-            self.text = snap.text;
-            self.anchor = snap.anchor;
-            self.focus = snap.focus;
-            self.clamp();
-            self.revision = self.revision.saturating_add(1);
-        }
+        self.send(Message::Undo);
+        self.clamp();
     }
     fn redo(&mut self) {
-        if let Some(snap) = self.redo.pop() {
-            self.undo.push(Snapshot {
-                text: self.text.clone(),
-                anchor: self.anchor,
-                focus: self.focus,
-            });
-            self.text = snap.text;
-            self.anchor = snap.anchor;
-            self.focus = snap.focus;
-            self.clamp();
-            self.revision = self.revision.saturating_add(1);
+        self.send(Message::Redo);
+        self.clamp();
+    }
+    fn set_view_mode(&mut self, mode: Mode) {
+        let entering_source = mode == Mode::Source && !self.source_active;
+        let leaving_source = mode != Mode::Source && self.source_active;
+        if leaving_source {
+            self.source_active = false;
+            let (a, h) = (self.anchor, self.focus);
+            self.select_bytes(a, h);
+        }
+        self.app.mode = view_mode_of(mode);
+        if entering_source {
+            self.source_active = true;
+        } else if !leaving_source {
+            self.sync_from_app();
         }
     }
 }
-
 fn clamp_char_boundary(s: &str, mut i: usize) -> usize {
     i = i.min(s.len());
     while i > 0 && !s.is_char_boundary(i) {
@@ -291,7 +550,9 @@ struct InputField {
 
 impl InputField {
     fn new() -> Self {
-        Self { text: String::new() }
+        Self {
+            text: String::new(),
+        }
     }
 }
 
@@ -300,6 +561,9 @@ struct Prefs {
     font_size: f32,
     width: f32,
     font: FontKind,
+    tab_width: usize,
+    startup_view: Mode,
+    autosave: bool,
 }
 
 impl Default for Prefs {
@@ -308,7 +572,26 @@ impl Default for Prefs {
             font_size: EDITOR_DEFAULT_FONT,
             width: 780.0,
             font: FontKind::Sans,
+            tab_width: 2,
+            startup_view: Mode::Wysiwyg,
+            autosave: false,
         }
+    }
+}
+
+fn mode_tag(m: Mode) -> &'static str {
+    match m {
+        Mode::Wysiwyg => "wysiwyg",
+        Mode::Reading => "reading",
+        Mode::Source => "source",
+    }
+}
+
+fn mode_label(m: Mode) -> &'static str {
+    match m {
+        Mode::Wysiwyg => "所见即所得",
+        Mode::Reading => "阅读视图",
+        Mode::Source => "源码视图",
     }
 }
 
@@ -393,17 +676,24 @@ fn menu_items(s: &State, menu: MenuId) -> Vec<MenuItem> {
             mi("新建标签页", "Ctrl+T", "new-tab"),
             mi("打开文件…", "Ctrl+O", "open-file"),
             mi("打开文件夹…", "Ctrl+Shift+O", "open-folder"),
-            MenuItem { sub: Some(SubKind::Recent), ..mi("最近打开", "", "") },
+            MenuItem {
+                sub: Some(SubKind::Recent),
+                ..mi("最近打开", "", "")
+            },
             SEP,
             mi("重新加载", "Ctrl+R", "reload-file"),
             SEP,
             mi("保存", "Ctrl+S", "save"),
             mi("另存为…", "Ctrl+Shift+S", "save-as"),
+            mi("导出 HTML…", "", "export-html"),
             SEP,
             mi("偏好设置…", "Ctrl+,", "settings"),
             SEP,
             mi("关闭标签页", "Ctrl+W", "close-tab"),
-            MenuItem { danger: true, ..mi("关闭窗口", "Alt+F4", "close-window") },
+            MenuItem {
+                danger: true,
+                ..mi("关闭窗口", "Alt+F4", "close-window")
+            },
         ],
         MenuId::Edit => vec![
             mi("撤销", "Ctrl+Z", "undo"),
@@ -424,6 +714,7 @@ fn menu_items(s: &State, menu: MenuId) -> Vec<MenuItem> {
             mi("替换…", "Ctrl+H", "replace"),
         ],
         MenuId::Insert => vec![
+            mi("图片…", "Ctrl+Shift+I", "insert-image"),
             mi("链接…", "Ctrl+K", "insert-link"),
             mi("表格", "", "insert-table"),
             mi("分隔线", "", "insert-hr"),
@@ -433,11 +724,23 @@ fn menu_items(s: &State, menu: MenuId) -> Vec<MenuItem> {
             mi("任务列表", "", "insert-task"),
         ],
         MenuId::View => vec![
-            MenuItem { sub: Some(SubKind::Theme), ..mi("主题", "", "") },
+            MenuItem {
+                sub: Some(SubKind::Theme),
+                ..mi("主题", "", "")
+            },
             SEP,
-            MenuItem { checked: s.mode == Mode::Wysiwyg, ..mi("所见即所得", "Ctrl+1", "mode-wysiwyg") },
-            MenuItem { checked: s.mode == Mode::Reading, ..mi("阅读视图", "Ctrl+2", "mode-reading") },
-            MenuItem { checked: s.mode == Mode::Source, ..mi("源码视图", "Ctrl+3", "mode-source") },
+            MenuItem {
+                checked: s.mode == Mode::Wysiwyg,
+                ..mi("所见即所得", "Ctrl+1", "mode-wysiwyg")
+            },
+            MenuItem {
+                checked: s.mode == Mode::Reading,
+                ..mi("阅读视图", "Ctrl+2", "mode-reading")
+            },
+            MenuItem {
+                checked: s.mode == Mode::Source,
+                ..mi("源码视图", "Ctrl+3", "mode-source")
+            },
         ],
         MenuId::Go => vec![
             mi("上一个标题", "", "outline-prev"),
@@ -451,6 +754,9 @@ fn menu_items(s: &State, menu: MenuId) -> Vec<MenuItem> {
         ],
         MenuId::Help => vec![
             mi("键盘快捷键", "Ctrl+/", "shortcuts"),
+            SEP,
+            mi("打开配置目录", "", "open-config-dir"),
+            mi("打开备份目录", "", "open-backups-dir"),
             SEP,
             mi("关于", "", "about"),
         ],
@@ -528,6 +834,8 @@ struct UiHits {
     dialog: DialogHits,
     dialog_buttons: Vec<(String, Rect)>,
     find_menu_item: Rect,
+    confirm_buttons: Vec<(String, Rect)>,
+    table_buttons: Vec<(String, Rect)>,
 }
 
 struct State {
@@ -541,6 +849,9 @@ struct State {
     menu_open: Option<MenuId>,
     sub_open: Option<usize>,
     dialog: Option<DialogKind>,
+    confirm: Option<ConfirmState>,
+    pending_recovery: Vec<persist::RecoveredBackup>,
+    drag_hover: bool,
     find_open: bool,
     replace_open: bool,
     find_menu_open: bool,
@@ -555,8 +866,12 @@ struct State {
     focus_field: FocusField,
     workspace: Option<PathBuf>,
     workspace_files: Vec<PathBuf>,
+    workspace_scroll: usize,
     recent: Vec<PathBuf>,
     toast: String,
+    toast_until: Option<Instant>,
+    toast_gen: u64,
+    event_proxy: Option<EventLoopProxy<AppEvent>>,
     outline_active: usize,
     layout: Option<DocLayout>,
     preedit: String,
@@ -582,6 +897,9 @@ impl State {
             menu_open: None,
             sub_open: None,
             dialog: None,
+            confirm: None,
+            pending_recovery: Vec::new(),
+            drag_hover: false,
             find_open: false,
             replace_open: false,
             find_menu_open: false,
@@ -596,8 +914,12 @@ impl State {
             focus_field: FocusField::Doc,
             workspace: None,
             workspace_files: Vec::new(),
+            workspace_scroll: 0,
             recent: Vec::new(),
             toast: String::new(),
+            toast_until: None,
+            toast_gen: 0,
+            event_proxy: None,
             outline_active: 0,
             layout: None,
             preedit: String::new(),
@@ -629,6 +951,13 @@ impl State {
         let i = self.active_index();
         &mut self.docs[i]
     }
+    fn set_mode(&mut self, mode: Mode) {
+        self.mode = mode;
+        let idx = self.active_index();
+        if let Some(doc) = self.docs.get_mut(idx) {
+            doc.set_view_mode(mode);
+        }
+    }
     fn effective_dark(&self) -> bool {
         match self.theme {
             ThemeMode::System => self.system_dark,
@@ -653,36 +982,242 @@ impl State {
         let pal = Palette::new(self.effective_dark());
         let reading = self.mode == Mode::Reading;
         let source_mode = self.mode == Mode::Source;
-        let caret = self.doc().focus;
-        let active_block = if self.mode == Mode::Wysiwyg {
-            active_block_at(&self.doc().text, caret)
-        } else {
-            None
-        };
-        let cfg = LayoutConfig {
+        // 未保存的文档与 Tauri 版一致，退到进程当前目录解析相对图片路径
+        let base_dir = self
+            .doc()
+            .path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(|p| p.to_path_buf())
+            .or_else(|| std::env::current_dir().ok());
+        let cfg = span_layout::Config {
             content_width: g.content_w.max(120.0),
             font_size: self.prefs.font_size,
             reading,
             source_mode,
-            active_block,
             palette: &pal,
             font_kind: self.prefs.font,
+            base_dir: base_dir.as_deref(),
         };
-        let layout = build_layout(&self.doc().text, fs, &cfg);
+        let layout = {
+            let doc = self.doc();
+            span_layout::build_layout(&doc.text, &doc.app.parsed, fs, &cfg)
+        };
         self.layout = Some(layout);
     }
+    /// Toast 提示：显示 3 秒后自动收起。
     fn toast(&mut self, s: impl Into<String>) {
         self.toast = s.into();
+        self.toast_until = Some(Instant::now() + Duration::from_secs(3));
+        self.toast_gen = self.toast_gen.wrapping_add(1);
+        let token = self.toast_gen;
+        if let Some(proxy) = &self.event_proxy {
+            let proxy = proxy.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(3));
+                let _ = proxy.send_event(AppEvent::ToastExpired(token));
+            });
+        }
+    }
+    /// 到了截止时间就收起 Toast；返回是否真的收起了。
+    fn expire_toast(&mut self, now: Instant) -> bool {
+        if self.toast.is_empty() {
+            return false;
+        }
+        if self.toast_until.is_none_or(|until| now >= until) {
+            self.toast.clear();
+            self.toast_until = None;
+            return true;
+        }
+        false
     }
     fn push_recent(&mut self, path: &Path) {
         self.recent.retain(|p| !same_path(p, path));
         self.recent.insert(0, path.to_path_buf());
         self.recent.truncate(10);
     }
-    fn find_ranges_on(&self, text: &str) -> Result<Vec<Range<usize>>, ()> {
+    fn stored_config(&self) -> persist::StoredConfig {
+        persist::StoredConfig {
+            theme: match self.theme {
+                ThemeMode::System => "system",
+                ThemeMode::Light => "light",
+                ThemeMode::Dark => "dark",
+            }
+            .into(),
+            font: match self.prefs.font {
+                FontKind::Sans => "sans",
+                FontKind::Serif => "serif",
+                FontKind::Mono => "mono",
+            }
+            .into(),
+            font_size: self.prefs.font_size,
+            width: self.prefs.width,
+            tab_width: self.prefs.tab_width,
+            startup_view: mode_tag(self.prefs.startup_view).into(),
+            autosave: self.prefs.autosave,
+            workspace: self
+                .workspace
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
+            win_w: Some(self.window_size.0),
+            win_h: Some(self.window_size.1),
+        }
+    }
+    /// 启动时读取本机配置（偏好 / 主题 / 最近打开 / 工作区 / 窗口尺寸）。
+    fn load_persisted(&mut self) {
+        let cfg = persist::load_config();
+        self.theme = match cfg.theme.as_str() {
+            "light" => ThemeMode::Light,
+            "dark" => ThemeMode::Dark,
+            _ => ThemeMode::System,
+        };
+        self.prefs.font = match cfg.font.as_str() {
+            "serif" => FontKind::Serif,
+            "mono" => FontKind::Mono,
+            _ => FontKind::Sans,
+        };
+        self.prefs.font_size = cfg.font_size.clamp(11.0, 24.0);
+        self.prefs.width = cfg.width.clamp(520.0, 1100.0);
+        self.prefs.tab_width = cfg.tab_width.clamp(1, 8);
+        self.prefs.startup_view = match cfg.startup_view.as_str() {
+            "reading" => Mode::Reading,
+            "source" => Mode::Source,
+            _ => Mode::Wysiwyg,
+        };
+        let startup = self.prefs.startup_view;
+        self.set_mode(startup);
+        self.prefs.autosave = cfg.autosave;
+        if let Some(w) = cfg.win_w {
+            self.window_size.0 = w.clamp(760.0, 6000.0);
+        }
+        if let Some(h) = cfg.win_h {
+            self.window_size.1 = h.clamp(480.0, 6000.0);
+        }
+        if let Some(ws) = cfg.workspace {
+            let p = PathBuf::from(&ws);
+            if p.is_dir() {
+                self.workspace = Some(p);
+                self.refresh_workspace();
+            }
+        }
+        self.recent = persist::load_recent()
+            .into_iter()
+            .filter(|p| p.is_file())
+            .collect();
+    }
+    fn save_persisted(&self) {
+        let _ = persist::save_config(&self.stored_config());
+        let _ = persist::save_recent(&self.recent);
+    }
+    /// 外部修改检测：对比磁盘指纹，变了只提示一次、不自动重载。
+    fn check_external(&mut self) -> bool {
+        let mut msgs: Vec<String> = Vec::new();
+        for d in &mut self.docs {
+            let Some(path) = d.path.clone() else {
+                continue;
+            };
+            let fp = file_fingerprint(&path);
+            match (d.fingerprint, fp) {
+                (Some(old), Some(new)) if old != new => {
+                    if !d.external_changed {
+                        d.external_changed = true;
+                        msgs.push(format!("{} 已被外部修改", d.name()));
+                    }
+                }
+                (Some(_), None) => {
+                    if !d.external_changed {
+                        d.external_changed = true;
+                        msgs.push(format!("{} 已被删除或移动", d.name()));
+                    }
+                }
+                (Some(_), Some(_)) => d.external_changed = false,
+                (None, Some(new)) => d.fingerprint = Some(new),
+                _ => {}
+            }
+        }
+        if let Some(m) = msgs.last() {
+            self.toast(m.clone());
+            true
+        } else {
+            false
+        }
+    }
+    /// 5 秒一次的自动保存 + 崩溃备份。自动保存只写已有路径的文件；
+    /// 未命名或写盘失败的脏文档继续留在备份目录里。
+    fn auto_save_and_backup(&mut self) -> bool {
+        let autosave = self.prefs.autosave;
+        let mut errors: Vec<String> = Vec::new();
+        for i in 0..self.docs.len() {
+            if autosave && self.docs[i].dirty() {
+                if let Some(path) = self.docs[i].path.clone() {
+                    let text = self.docs[i].text.clone();
+                    let enc = self.docs[i].encoding;
+                    let crlf = self.docs[i].crlf;
+                    match write_file(&path, &text, enc, crlf) {
+                        Ok(()) => self.docs[i].mark_saved(),
+                        Err(e) => errors.push(format!("自动保存失败：{e}")),
+                    }
+                }
+            }
+            let doc = &self.docs[i];
+            if doc.dirty() {
+                if let Err(e) = persist::write_backup(
+                    doc.path.as_deref(),
+                    doc.encoding.tag(),
+                    &doc.text,
+                    doc.id,
+                ) {
+                    errors.push(format!("备份失败：{e}"));
+                }
+            } else {
+                persist::remove_backup(doc.path.as_deref(), doc.id);
+            }
+        }
+        if let Some(m) = errors.last() {
+            self.toast(m.clone());
+            true
+        } else {
+            false
+        }
+    }
+    /// 把崩溃备份还原成脏文档（保留原路径与原编码）。
+    fn apply_recovery(&mut self) {
+        let items = std::mem::take(&mut self.pending_recovery);
+        for item in items {
+            persist::remove_backup_file(&item.file);
+            let enc = Enc::from_tag(&item.enc);
+            let disk = item.path.as_deref().and_then(|p| read_file(p).ok());
+            let (saved, disk_enc, crlf) = match disk {
+                Some((t, e, c)) => (t, e, c),
+                None => (String::new(), enc, false),
+            };
+            let id = self.alloc_id();
+            let mut doc = Doc::from_text(id, item.path.clone(), item.text, disk_enc);
+            doc.saved = saved;
+            doc.crlf = crlf;
+            doc.external_changed = false;
+            let pristine = self.docs.len() == 1 && self.docs[0].pristine();
+            if pristine {
+                self.docs[0] = doc;
+                self.active = 0;
+            } else {
+                self.docs.push(doc);
+                self.active = self.docs.len() - 1;
+            }
+        }
+        self.focus_field = FocusField::Doc;
+        self.outline_active = 0;
+        self.scroll_to_caret = true;
+    }
+    fn discard_recovery(&mut self) {
+        for item in std::mem::take(&mut self.pending_recovery) {
+            persist::remove_backup_file(&item.file);
+        }
+    }
+    fn build_find_regex(&self) -> Result<regex::Regex, ()> {
         let query = self.find.text.as_str();
         if query.is_empty() {
-            return Ok(Vec::new());
+            return Err(());
         }
         let base = if self.regex_mode {
             query.to_string()
@@ -694,10 +1229,17 @@ impl State {
         } else {
             base
         };
-        let re = RegexBuilder::new(&pattern)
+        RegexBuilder::new(&pattern)
             .case_insensitive(!self.case_sensitive)
+            .multi_line(true)
             .build()
-            .map_err(|_| ())?;
+            .map_err(|_| ())
+    }
+    fn find_ranges_on(&self, text: &str) -> Result<Vec<Range<usize>>, ()> {
+        if self.find.text.is_empty() {
+            return Ok(Vec::new());
+        }
+        let re = self.build_find_regex()?;
         let mut ranges: Vec<Range<usize>> = re
             .find_iter(text)
             .map(|m| m.start()..m.end())
@@ -787,18 +1329,22 @@ fn geom(s: &State, w: f32, h: f32) -> Geom {
 
 // ---- 文件工具 --------------------------------------------------------------
 
-fn read_file(path: &Path) -> Result<(String, Enc), String> {
+fn read_file(path: &Path) -> Result<(String, Enc, bool), String> {
     let bytes = fs::read(path).map_err(|e| e.to_string())?;
     if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
-        return Ok((String::from_utf8_lossy(rest).into_owned(), Enc::Utf8Bom));
+        let t = String::from_utf8_lossy(rest).into_owned();
+        let crlf = t.contains("\r\n");
+        return Ok((normalize_newlines(t), Enc::Utf8Bom, crlf));
     }
-    match String::from_utf8(bytes.clone()) {
-        Ok(t) => Ok((normalize_newlines(t), Enc::Utf8)),
+    let (t, enc) = match String::from_utf8(bytes.clone()) {
+        Ok(t) => (t, Enc::Utf8),
         Err(_) => {
             let (t, _, _) = GB18030.decode(&bytes);
-            Ok((normalize_newlines(t.into_owned()), Enc::Gb18030))
+            (t.into_owned(), Enc::Gb18030)
         }
-    }
+    };
+    let crlf = t.contains("\r\n");
+    Ok((normalize_newlines(t), enc, crlf))
 }
 
 fn normalize_newlines(s: String) -> String {
@@ -823,13 +1369,18 @@ fn encode_text(text: &str, enc: Enc) -> Vec<u8> {
     }
 }
 
-fn write_file(path: &Path, text: &str, enc: Enc) -> Result<(), String> {
+fn write_file(path: &Path, text: &str, enc: Enc, crlf: bool) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
     }
-    let bytes = encode_text(text, enc);
+    let payload = if crlf {
+        text.replace('\n', "\r\n")
+    } else {
+        text.to_string()
+    };
+    let bytes = encode_text(&payload, enc);
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -844,6 +1395,158 @@ fn write_file(path: &Path, text: &str, enc: Enc) -> Result<(), String> {
         fs::write(path, &bytes).map_err(|e2| format!("{err}; {e2}"))?;
     }
     Ok(())
+}
+
+// ---- 导出 HTML -------------------------------------------------------------
+
+const EXPORT_CSS: &str = r#"
+:root { color-scheme: light dark; }
+body { margin: 0; background: #ffffff; color: #1f2328; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; line-height: 1.7; }
+article { max-width: 780px; margin: 0 auto; padding: 48px 32px; }
+h1, h2, h3, h4, h5, h6 { line-height: 1.3; margin: 1.6em 0 0.6em; }
+h1 { font-size: 2em; border-bottom: 1px solid #d0d7de; padding-bottom: 0.3em; }
+h2 { font-size: 1.5em; border-bottom: 1px solid #d0d7de; padding-bottom: 0.3em; }
+code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; background: #f6f8fa; padding: 0.15em 0.35em; border-radius: 4px; font-size: 0.9em; }
+pre { background: #f6f8fa; padding: 14px 16px; border-radius: 6px; overflow: auto; }
+pre code { background: none; padding: 0; }
+blockquote { margin: 1em 0; padding: 0.2em 1em; border-left: 4px solid #d0d7de; color: #57606a; }
+table { border-collapse: collapse; margin: 1em 0; }
+th, td { border: 1px solid #d0d7de; padding: 6px 12px; }
+th { background: #f6f8fa; }
+img { max-width: 100%; }
+hr { border: none; border-top: 1px solid #d0d7de; margin: 2em 0; }
+a { color: #0969da; }
+@media (prefers-color-scheme: dark) {
+  body { background: #0d1117; color: #e6edf3; }
+  a { color: #58a6ff; }
+  code, pre, th { background: #161b22; }
+  blockquote { color: #8b949e; border-left-color: #30363d; }
+  h1, h2, th, td, hr { border-color: #30363d; }
+}
+"#;
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn mime_for(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("svg") => "image/svg+xml",
+        Some("bmp") => "image/bmp",
+        _ => "application/octet-stream",
+    }
+}
+
+/// 把相对路径的 `<img src="...">` 就地内联成 data URL；超过 32 MiB 或读不到就保留原路径。
+fn inline_images(html: &str, base_dir: Option<&Path>) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(pos) = rest.find("<img ") {
+        let (head, tail) = rest.split_at(pos);
+        out.push_str(head);
+        let Some(end_rel) = tail.find('>') else {
+            out.push_str(tail);
+            return out;
+        };
+        out.push_str(&inline_one_img(&tail[..=end_rel], base_dir));
+        rest = &tail[end_rel + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn inline_one_img(tag: &str, base_dir: Option<&Path>) -> String {
+    let Some(si) = tag.find("src=\"") else {
+        return tag.to_string();
+    };
+    let start = si + 5;
+    let Some(rel_len) = tag[start..].find('"') else {
+        return tag.to_string();
+    };
+    let src = &tag[start..start + rel_len];
+    if src.is_empty()
+        || src.starts_with("http://")
+        || src.starts_with("https://")
+        || src.starts_with("data:")
+    {
+        return tag.to_string();
+    }
+    let Some(base) = base_dir else {
+        return tag.to_string();
+    };
+    let p = Path::new(src);
+    let path = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        base.join(p)
+    };
+    let Ok(md) = fs::metadata(&path) else {
+        return tag.to_string();
+    };
+    if md.len() > 32 * 1024 * 1024 {
+        return tag.to_string();
+    }
+    let Ok(bytes) = fs::read(&path) else {
+        return tag.to_string();
+    };
+    let data = format!("data:{};base64,{}", mime_for(&path), base64_encode(&bytes));
+    format!("{}{}{}", &tag[..start], data, &tag[start + rel_len..])
+}
+
+fn render_markdown_html(text: &str, base_dir: Option<&Path>, title: &str) -> String {
+    use pulldown_cmark::{Options, Parser};
+    let mut opts = Options::empty();
+    opts.insert(Options::ENABLE_TABLES);
+    opts.insert(Options::ENABLE_STRIKETHROUGH);
+    opts.insert(Options::ENABLE_TASKLISTS);
+    opts.insert(Options::ENABLE_FOOTNOTES);
+    opts.insert(Options::ENABLE_MATH);
+    let parser = Parser::new_ext(text, opts);
+    let mut body = String::new();
+    pulldown_cmark::html::push_html(&mut body, parser);
+    let body = inline_images(&body, base_dir);
+    format!(
+        "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{}</title>\n<style>{}</style>\n</head>\n<body>\n<article class=\"markdown-body\">\n{}\n</article>\n</body>\n</html>\n",
+        html_escape(title),
+        EXPORT_CSS,
+        body
+    )
 }
 
 fn is_markdown(path: &Path) -> bool {
@@ -870,7 +1573,10 @@ fn collect_markdown(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
             continue;
         };
         if ft.is_dir() {
-            if matches!(name.as_str(), "node_modules" | "target" | "dist" | "build" | "vendor") {
+            if matches!(
+                name.as_str(),
+                "node_modules" | "target" | "dist" | "build" | "vendor"
+            ) {
                 continue;
             }
             collect_markdown(&entry.path(), out, depth + 1);
@@ -928,7 +1634,12 @@ impl<'a> Painter<'a> {
         );
     }
 
-    fn ui_font(&self, size: f32, weight: Weight, family: Family<'static>) -> (Metrics, Attrs<'static>) {
+    fn ui_font(
+        &self,
+        size: f32,
+        weight: Weight,
+        family: Family<'static>,
+    ) -> (Metrics, Attrs<'static>) {
         let lh = (size * 1.38).max(size + 2.0);
         (
             Metrics::new(size, lh),
@@ -956,12 +1667,7 @@ impl<'a> Painter<'a> {
         let (metrics, attrs) = self.ui_font(size, weight, family);
         let mut buf = Buffer::new(self.fs, metrics);
         buf.set_wrap(Wrap::None);
-        buf.set_text(
-            text,
-            &attrs.color(gc(color)),
-            Shaping::Advanced,
-            None,
-        );
+        buf.set_text(text, &attrs.color(gc(color)), Shaping::Advanced, None);
         buf.shape_until_scroll(self.fs, false);
         let mut width = 0.0f32;
         for run in buf.layout_runs() {
@@ -991,7 +1697,17 @@ impl<'a> Painter<'a> {
         color: Rgba,
         clip: Option<[f32; 4]>,
     ) -> f32 {
-        self.text_at(layer, text, x, y, size, weight, color, Family::SansSerif, clip)
+        self.text_at(
+            layer,
+            text,
+            x,
+            y,
+            size,
+            weight,
+            color,
+            Family::SansSerif,
+            clip,
+        )
     }
 
     fn mono(
@@ -1005,7 +1721,17 @@ impl<'a> Painter<'a> {
         color: Rgba,
         clip: Option<[f32; 4]>,
     ) -> f32 {
-        self.text_at(layer, text, x, y, size, weight, color, Family::Monospace, clip)
+        self.text_at(
+            layer,
+            text,
+            x,
+            y,
+            size,
+            weight,
+            color,
+            Family::Monospace,
+            clip,
+        )
     }
 
     fn measure(&mut self, text: &str, size: f32, weight: Weight, family: Family<'static>) -> f32 {
@@ -1102,14 +1828,7 @@ fn paint_scene(s: &State, fs: &mut FontSystem) -> (Scene, UiHits) {
 
     // 标题栏
     p.rect(LAYER_BASE, 0.0, 0.0, g.w, g.title_h, p.pal.chrome.clone());
-    p.rect(
-        LAYER_BASE,
-        0.0,
-        g.title_h - 1.0,
-        g.w,
-        1.0,
-        p.pal.hairline,
-    );
+    p.rect(LAYER_BASE, 0.0, g.title_h - 1.0, g.w, 1.0, p.pal.hairline);
     // Logo
     p.rrect(LAYER_BASE, 10.0, 7.0, 16.0, 16.0, 4.0, hex(0x4f7df7));
     p.text_center_y(
@@ -1229,14 +1948,7 @@ fn paint_scene(s: &State, fs: &mut FontSystem) -> (Scene, UiHits) {
                 p.rect(LAYER_BASE, tx, y0, w, g.tabs_h, p.pal.bg);
                 p.rect(LAYER_BASE, tx, y0 + g.tabs_h - 2.0, w, 2.0, p.pal.accent);
             }
-            p.rect(
-                LAYER_BASE,
-                tx + w - 1.0,
-                y0,
-                1.0,
-                g.tabs_h,
-                p.pal.hairline,
-            );
+            p.rect(LAYER_BASE, tx + w - 1.0, y0, 1.0, g.tabs_h, p.pal.hairline);
             let fg = if active { p.pal.text } else { p.pal.text2 };
             p.text_center_y(
                 LAYER_BASE,
@@ -1325,18 +2037,25 @@ fn paint_scene(s: &State, fs: &mut FontSystem) -> (Scene, UiHits) {
                 p.pal.muted,
                 None,
             );
+            let visible_rows = (((files_h - 34.0 - 16.0).max(0.0)) / 26.0).floor() as usize;
+            let visible_rows = visible_rows.max(1);
+            let start = s
+                .workspace_scroll
+                .min(s.workspace_files.len().saturating_sub(visible_rows));
             let mut fy = g.body_top + 34.0;
-            for (i, path) in s.workspace_files.iter().take(12).enumerate() {
+            for (i, path) in s
+                .workspace_files
+                .iter()
+                .enumerate()
+                .skip(start)
+                .take(visible_rows)
+            {
                 let rel = path
                     .strip_prefix(root)
                     .unwrap_or(path)
                     .to_string_lossy()
                     .replace('\\', "/");
-                let active = s
-                    .doc()
-                    .path
-                    .as_deref()
-                    .is_some_and(|p| same_path(p, path));
+                let active = s.doc().path.as_deref().is_some_and(|p| same_path(p, path));
                 let r = Rect::new(8.0, fy, OUTLINE_W - 16.0, 25.0);
                 if active {
                     p.rrect(LAYER_BASE, r.x, r.y, r.w, r.h, 4.0, p.pal.outline_active_bg);
@@ -1395,8 +2114,15 @@ fn paint_scene(s: &State, fs: &mut FontSystem) -> (Scene, UiHits) {
                 None,
             );
         }
+        let avail = (g.body_bottom - 20.0 - (outline_start_y + 46.0)).max(0.0);
+        let visible_rows = (avail / 28.0).floor() as usize;
+        let outline_start = if visible_rows > 0 && s.outline_active >= visible_rows {
+            (s.outline_active + 1 - visible_rows).min(outline.len().saturating_sub(1))
+        } else {
+            0
+        };
         let mut oy = outline_start_y + 46.0;
-        for (i, h) in outline.iter().enumerate() {
+        for (i, h) in outline.iter().enumerate().skip(outline_start) {
             if oy > g.body_bottom - 20.0 {
                 break;
             }
@@ -1436,12 +2162,39 @@ fn paint_scene(s: &State, fs: &mut FontSystem) -> (Scene, UiHits) {
     }
 
     // 文档区
-    let doc_clip = [g.sidebar_w, g.body_top, g.w - g.sidebar_w, g.body_bottom - g.body_top];
+    let doc_clip = [
+        g.sidebar_w,
+        g.body_top,
+        g.w - g.sidebar_w,
+        g.body_bottom - g.body_top,
+    ];
     let doc = s.doc();
-    let show_empty = doc.pristine() && s.mode != Mode::Source && layout.map(|l| l.empty).unwrap_or(true);
+    let show_empty =
+        doc.pristine() && s.mode != Mode::Source && layout.map(|l| l.empty).unwrap_or(true);
     if let Some(lay) = layout {
         let scroll = doc.scroll_y;
         let origin_y = g.doc_top - scroll;
+        // 独立成段的图片：交给 GPU 纹理管线按真实文件绘制
+        for img in &lay.images {
+            let ix = g.doc_x + img.x;
+            let iy = origin_y + img.y;
+            if rect_intersects([ix, iy, img.w, img.h], doc_clip) {
+                p.scene
+                    .image(LAYER_BASE, img.path.clone(), ix, iy, img.w, img.h, doc_clip);
+                // 光标落在图片块里时画一圈聚焦描边（图片块是原子，不展开源码）
+                let focused = s.mode == Mode::Wysiwyg
+                    && doc.focus >= img.block_start
+                    && doc.focus <= img.block_end;
+                if focused {
+                    let c = p.pal.accent;
+                    let t = 2.0;
+                    p.rect(LAYER_BASE, ix - t, iy - t, img.w + t * 2.0, t, c);
+                    p.rect(LAYER_BASE, ix - t, iy + img.h, img.w + t * 2.0, t, c);
+                    p.rect(LAYER_BASE, ix - t, iy, t, img.h, c);
+                    p.rect(LAYER_BASE, ix + img.w, iy, t, img.h, c);
+                }
+            }
+        }
         let sel = doc.selection();
         let find_ranges = if s.find_open {
             s.find_ranges_on(&doc.text).unwrap_or_default()
@@ -1568,7 +2321,12 @@ fn paint_scene(s: &State, fs: &mut FontSystem) -> (Scene, UiHits) {
                         push_clipped_rrect(
                             &mut p,
                             LAYER_BASE,
-                            [g.doc_x + max_x - 1.0, origin_y + block.y, 1.0, max_y - block.y],
+                            [
+                                g.doc_x + max_x - 1.0,
+                                origin_y + block.y,
+                                1.0,
+                                max_y - block.y,
+                            ],
                             doc_clip,
                             0.0,
                             rule_c,
@@ -1623,7 +2381,8 @@ fn paint_scene(s: &State, fs: &mut FontSystem) -> (Scene, UiHits) {
                             // 选区/查找高亮
                             if !sel.is_empty() || !find_ranges.is_empty() {
                                 for run in buf.layout_runs() {
-                                    let line_start = t.line_starts.get(run.line_i).copied().unwrap_or(0);
+                                    let line_start =
+                                        t.line_starts.get(run.line_i).copied().unwrap_or(0);
                                     let gy = base_y + run.line_top;
                                     if gy + run.line_height < doc_clip[1]
                                         || gy > doc_clip[1] + doc_clip[3]
@@ -1662,12 +2421,7 @@ fn paint_scene(s: &State, fs: &mut FontSystem) -> (Scene, UiHits) {
                                                 run.line_height.max(4.0),
                                             ];
                                             push_clipped_rrect(
-                                                &mut p,
-                                                LAYER_BASE,
-                                                rect,
-                                                doc_clip,
-                                                2.0,
-                                                c,
+                                                &mut p, LAYER_BASE, rect, doc_clip, 2.0, c,
                                             );
                                         }
                                     }
@@ -1690,7 +2444,8 @@ fn paint_scene(s: &State, fs: &mut FontSystem) -> (Scene, UiHits) {
                     if let Some(buf) = lay.buffers.get(t.buf) {
                         let sx = g.doc_x + t.x;
                         let sy = origin_y + t.y;
-                        if !rect_intersects([sx, sy, t.width.max(8.0), t.height.max(8.0)], doc_clip) {
+                        if !rect_intersects([sx, sy, t.width.max(8.0), t.height.max(8.0)], doc_clip)
+                        {
                             continue;
                         }
                         p.scene.text(
@@ -1711,12 +2466,7 @@ fn paint_scene(s: &State, fs: &mut FontSystem) -> (Scene, UiHits) {
         // 光标
         if s.mode != Mode::Reading && s.focus_field == FocusField::Doc {
             if let Some(cr) = lay.caret_rect(doc.focus) {
-                let rect = [
-                    g.doc_x + cr[0] - 1.0,
-                    origin_y + cr[1],
-                    cr[2],
-                    cr[3],
-                ];
+                let rect = [g.doc_x + cr[0] - 1.0, origin_y + cr[1], cr[2], cr[3]];
                 if let Some(clipped) = intersect_rect(rect, doc_clip) {
                     p.rrect(
                         LAYER_POPUP,
@@ -1737,15 +2487,7 @@ fn paint_scene(s: &State, fs: &mut FontSystem) -> (Scene, UiHits) {
                 let y = origin_y + cr[1];
                 let size = s.prefs.font_size;
                 let pw = p.measure(&s.preedit, size, Weight::NORMAL, Family::SansSerif);
-                p.rrect(
-                    LAYER_POPUP,
-                    x - 1.0,
-                    y,
-                    pw + 4.0,
-                    cr[3],
-                    2.0,
-                    p.pal.bg,
-                );
+                p.rrect(LAYER_POPUP, x - 1.0, y, pw + 4.0, cr[3], 2.0, p.pal.bg);
                 p.text(
                     LAYER_POPUP,
                     &s.preedit,
@@ -1788,15 +2530,32 @@ fn paint_scene(s: &State, fs: &mut FontSystem) -> (Scene, UiHits) {
         let y = g.h - BAR_H;
         p.rect(LAYER_BASE, 0.0, y, g.w, BAR_H, p.pal.bar_bg);
         p.rect(LAYER_BASE, 0.0, y, g.w, 1.0, p.pal.border);
-        let stats = block_stats(&doc.text, doc.focus);
+        let block_total = doc.app.parsed.blocks.len();
+        let cur_stop = doc
+            .app
+            .layout
+            .stop_at_byte(doc.focus, mdview_markdown::Gravity::Upstream)
+            .unwrap_or(0);
+        let cur_block = doc
+            .app
+            .layout
+            .locate(cur_stop)
+            .map(|(id, _)| id.0 + 1)
+            .unwrap_or(1)
+            .min(block_total.max(1));
+        let stats = if block_total == 0 {
+            "-".to_string()
+        } else {
+            format!("{cur_block}/{block_total}")
+        };
         let mono = Family::Monospace;
         let mut x = 18.0f32;
         let label_c = p.pal.muted;
         let val_c = p.pal.fg;
         let items: [(&str, String); 4] = [
-            ("块", stats.0),
-            ("字数", doc.text.chars().filter(|c| !c.is_whitespace()).count().to_string()),
-            ("停靠点", doc.text[..doc.focus.min(doc.text.len())].chars().count().to_string()),
+            ("块", stats),
+            ("字数", doc.app.word_count().to_string()),
+            ("停靠点", doc.app.layout.stops().to_string()),
             ("列", column_at(&doc.text, doc.focus).to_string()),
         ];
         for (label, val) in items {
@@ -1873,6 +2632,46 @@ fn paint_scene(s: &State, fs: &mut FontSystem) -> (Scene, UiHits) {
                 None,
             );
         }
+        // 表格工具条：光标在表格里时出现在状态栏
+        if edit::table_ctx(&doc.text, doc.focus).is_some() {
+            let labels: [(&str, &str); 6] = [
+                ("行+", "tbl-row-add"),
+                ("行−", "tbl-row-del"),
+                ("列+", "tbl-col-add"),
+                ("列−", "tbl-col-del"),
+                ("↑", "tbl-sort-asc"),
+                ("↓", "tbl-sort-desc"),
+            ];
+            let mut bx = (x + 46.0).max(g.w * 0.42).min((g.w - 320.0).max(20.0));
+            for (label, action) in labels {
+                let bw = p.measure(label, 12.0, Weight::NORMAL, Family::SansSerif) + 16.0;
+                let r = Rect::new(bx, y + 4.0, bw, 21.0);
+                p.border_rect(
+                    LAYER_BASE,
+                    r.x,
+                    r.y,
+                    r.w,
+                    r.h,
+                    4.0,
+                    1.0,
+                    p.pal.border,
+                    p.pal.control,
+                );
+                p.text_center_y(
+                    LAYER_BASE,
+                    label,
+                    bx + 8.0,
+                    y + BAR_H * 0.5,
+                    12.0,
+                    Weight::NORMAL,
+                    p.pal.text,
+                    Family::SansSerif,
+                    None,
+                );
+                hits.table_buttons.push((action.to_string(), r));
+                bx += bw + 5.0;
+            }
+        }
         let hint = "← → 移动 · Shift 扩选 · Enter 分段 · Tab 跨格 · Ctrl+S 保存";
         let hw = p.measure(hint, 12.0, Weight::NORMAL, mono);
         p.text_center_y(
@@ -1884,6 +2683,49 @@ fn paint_scene(s: &State, fs: &mut FontSystem) -> (Scene, UiHits) {
             Weight::NORMAL,
             p.pal.faint,
             mono,
+            None,
+        );
+    }
+
+    // 拖入文件时的落点提示
+    if s.drag_hover {
+        let r = Rect::new(
+            g.sidebar_w + 16.0,
+            g.body_top + 16.0,
+            (g.w - g.sidebar_w - 32.0).max(40.0),
+            (g.body_bottom - g.body_top - 32.0).max(40.0),
+        );
+        p.border_rect(
+            LAYER_POPUP,
+            r.x,
+            r.y,
+            r.w,
+            r.h,
+            10.0,
+            2.0,
+            p.pal.accent,
+            p.pal.accent.with_a(0.06),
+        );
+        let label = "松开以打开文件或文件夹";
+        let lw = p.measure(label, 14.0, Weight::MEDIUM, Family::SansSerif);
+        p.rrect(
+            LAYER_POPUP,
+            (g.w - lw) * 0.5 - 16.0,
+            g.body_top + 28.0,
+            lw + 32.0,
+            32.0,
+            8.0,
+            p.pal.toast_bg,
+        );
+        p.text_center_y(
+            LAYER_POPUP,
+            label,
+            (g.w - lw) * 0.5,
+            g.body_top + 44.0,
+            14.0,
+            Weight::MEDIUM,
+            p.pal.toast_fg,
+            Family::SansSerif,
             None,
         );
     }
@@ -1901,6 +2743,11 @@ fn paint_scene(s: &State, fs: &mut FontSystem) -> (Scene, UiHits) {
     // 弹窗
     if let Some(kind) = s.dialog {
         paint_dialog(&mut p, s, &g, kind, &mut hits);
+    }
+
+    // 确认框
+    if let Some(confirm) = &s.confirm {
+        paint_confirm(&mut p, confirm, &g, &mut hits);
     }
 
     // Toast
@@ -2087,7 +2934,15 @@ fn paint_findbar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut UiHits) {
     let top = 42.0 + g.tabs_h;
     let left = (g.w - 28.0 - w).max(4.0);
     let h = if s.replace_open { 68.0 } else { 38.0 };
-    p.rrect(LAYER_POPUP, left - 4.0, top + 6.0, w + 8.0, h, 12.0, hexa(0x000000, 0.06));
+    p.rrect(
+        LAYER_POPUP,
+        left - 4.0,
+        top + 6.0,
+        w + 8.0,
+        h,
+        12.0,
+        hexa(0x000000, 0.06),
+    );
     p.border_rect(
         LAYER_POPUP,
         left,
@@ -2138,7 +2993,11 @@ fn paint_findbar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut UiHits) {
         p.pal.bg,
     );
     let query = &s.find.text;
-    let shown = if query.is_empty() { "查找" } else { query.as_str() };
+    let shown = if query.is_empty() {
+        "查找"
+    } else {
+        query.as_str()
+    };
     p.text_center_y(
         LAYER_POPUP,
         shown,
@@ -2268,12 +3127,20 @@ fn paint_findbar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut UiHits) {
         let rep = &s.replace.text;
         p.text_center_y(
             LAYER_POPUP,
-            if rep.is_empty() { "替换" } else { rep.as_str() },
+            if rep.is_empty() {
+                "替换"
+            } else {
+                rep.as_str()
+            },
             rx + 8.0,
             ry + 13.0,
             12.0,
             Weight::NORMAL,
-            if rep.is_empty() { p.pal.faint } else { p.pal.fg },
+            if rep.is_empty() {
+                p.pal.faint
+            } else {
+                p.pal.fg
+            },
             Family::SansSerif,
             Some([rx + 4.0, ry, rw - 36.0, 26.0]),
         );
@@ -2289,7 +3156,11 @@ fn paint_findbar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut UiHits) {
             pr.y + 10.0,
             11.0,
             Weight::SEMIBOLD,
-            if s.preserve_case { white() } else { p.pal.text2 },
+            if s.preserve_case {
+                white()
+            } else {
+                p.pal.text2
+            },
             Family::SansSerif,
             None,
         );
@@ -2361,7 +3232,15 @@ fn paint_menu(p: &mut Painter<'_>, s: &State, menu: MenuId, hits: &mut UiHits) {
     for it in &items {
         total_h += if it.sep { 9.0 } else { 26.0 };
     }
-    p.rrect(LAYER_POPUP, mx - 2.0, my + 6.0, width + 4.0, total_h, 10.0, hexa(0x000000, 0.10));
+    p.rrect(
+        LAYER_POPUP,
+        mx - 2.0,
+        my + 6.0,
+        width + 4.0,
+        total_h,
+        10.0,
+        hexa(0x000000, 0.10),
+    );
     p.border_rect(
         LAYER_POPUP,
         mx,
@@ -2377,13 +3256,28 @@ fn paint_menu(p: &mut Painter<'_>, s: &State, menu: MenuId, hits: &mut UiHits) {
     let mut y = my + 4.0;
     for (idx, it) in items.iter().enumerate() {
         if it.sep {
-            p.rect(LAYER_POPUP, mx + 22.0, y + 4.0, width - 30.0, 1.0, p.pal.hairline);
+            p.rect(
+                LAYER_POPUP,
+                mx + 22.0,
+                y + 4.0,
+                width - 30.0,
+                1.0,
+                p.pal.hairline,
+            );
             y += 9.0;
             continue;
         }
         let is_sub_active = it.sub.is_some() && s.sub_open == Some(idx);
         if is_sub_active {
-            p.rrect(LAYER_POPUP, mx + 4.0, y, width - 8.0, 26.0, 4.0, p.pal.accent);
+            p.rrect(
+                LAYER_POPUP,
+                mx + 4.0,
+                y,
+                width - 8.0,
+                26.0,
+                4.0,
+                p.pal.accent,
+            );
         }
         let fg = if is_sub_active {
             white()
@@ -2459,7 +3353,13 @@ fn paint_menu(p: &mut Painter<'_>, s: &State, menu: MenuId, hits: &mut UiHits) {
     if let Some(idx) = s.sub_open {
         if let Some(it) = items.get(idx) {
             if let Some(kind) = it.sub {
-                let sub_y = my + 4.0 + items[..idx].iter().map(|x| if x.sep { 9.0 } else { 26.0 }).sum::<f32>() - 4.0;
+                let sub_y = my
+                    + 4.0
+                    + items[..idx]
+                        .iter()
+                        .map(|x| if x.sep { 9.0 } else { 26.0 })
+                        .sum::<f32>()
+                    - 4.0;
                 let sx = mx + 255.0;
                 let sub_items: Vec<(String, String, bool, bool)> = match kind {
                     SubKind::Recent => {
@@ -2483,14 +3383,37 @@ fn paint_menu(p: &mut Painter<'_>, s: &State, menu: MenuId, hits: &mut UiHits) {
                         }
                     }
                     SubKind::Theme => vec![
-                        ("跟随系统".into(), "theme-system".into(), s.theme == ThemeMode::System, false),
-                        ("亮色".into(), "theme-light".into(), s.theme == ThemeMode::Light, false),
-                        ("暗色".into(), "theme-dark".into(), s.theme == ThemeMode::Dark, false),
+                        (
+                            "跟随系统".into(),
+                            "theme-system".into(),
+                            s.theme == ThemeMode::System,
+                            false,
+                        ),
+                        (
+                            "亮色".into(),
+                            "theme-light".into(),
+                            s.theme == ThemeMode::Light,
+                            false,
+                        ),
+                        (
+                            "暗色".into(),
+                            "theme-dark".into(),
+                            s.theme == ThemeMode::Dark,
+                            false,
+                        ),
                     ],
                 };
                 let has_sep = kind == SubKind::Recent && !s.recent.is_empty();
                 let sub_h = 8.0 + sub_items.len() as f32 * 26.0 + if has_sep { 9.0 } else { 0.0 };
-                p.rrect(LAYER_POPUP, sx - 2.0, sub_y + 6.0, 188.0, sub_h, 10.0, hexa(0x000000, 0.10));
+                p.rrect(
+                    LAYER_POPUP,
+                    sx - 2.0,
+                    sub_y + 6.0,
+                    188.0,
+                    sub_h,
+                    10.0,
+                    hexa(0x000000, 0.10),
+                );
                 p.border_rect(
                     LAYER_POPUP,
                     sx,
@@ -2566,24 +3489,148 @@ fn sub_items_len_recent(s: &State) -> usize {
     }
 }
 
-fn paint_dialog(p: &mut Painter<'_>, s: &State, g: &Geom, kind: DialogKind, hits: &mut UiHits) {
-    p.rect(
+fn paint_confirm(p: &mut Painter<'_>, c: &ConfirmState, g: &Geom, hits: &mut UiHits) {
+    p.rect(LAYER_MODAL, 0.0, 0.0, g.w, g.h, hexa(0x000000, 0.32));
+    let w = 460.0;
+    let h = 184.0;
+    let x = (g.w - w) * 0.5;
+    let y = (g.h - h) * 0.5;
+    p.rrect(
         LAYER_MODAL,
-        0.0,
-        0.0,
-        g.w,
-        g.h,
-        hexa(0x000000, 0.32),
+        x - 6.0,
+        y + 10.0,
+        w + 12.0,
+        h,
+        14.0,
+        hexa(0x000000, 0.08),
     );
+    p.border_rect(
+        LAYER_MODAL,
+        x,
+        y,
+        w,
+        h,
+        10.0,
+        1.0,
+        p.pal.tile_border,
+        p.pal.control,
+    );
+    p.text(
+        LAYER_MODAL,
+        &c.title,
+        x + 18.0,
+        y + 16.0,
+        15.0,
+        Weight::SEMIBOLD,
+        p.pal.text,
+        None,
+    );
+    p.text(
+        LAYER_MODAL,
+        &c.message,
+        x + 18.0,
+        y + 56.0,
+        13.0,
+        Weight::NORMAL,
+        p.pal.text2,
+        Some([x + 18.0, y + 46.0, w - 36.0, 70.0]),
+    );
+    let (primary, secondary, cancel) = c.buttons();
+    let by = y + h - 44.0;
+    let mut rx = x + w - 16.0;
+    let pw = (p.measure(primary, 12.0, Weight::MEDIUM, Family::SansSerif) + 28.0).max(64.0);
+    rx -= pw;
+    let pr = Rect::new(rx, by, pw, 28.0);
+    p.rrect(LAYER_MODAL, rx, by, pw, 28.0, 6.0, p.pal.accent);
+    p.text_center_y(
+        LAYER_MODAL,
+        primary,
+        rx + 14.0,
+        by + 14.0,
+        12.0,
+        Weight::MEDIUM,
+        white(),
+        Family::SansSerif,
+        None,
+    );
+    hits.confirm_buttons.push(("confirm-primary".into(), pr));
+    if let Some(sec) = secondary {
+        let sw = (p.measure(sec, 12.0, Weight::NORMAL, Family::SansSerif) + 28.0).max(64.0);
+        rx -= 10.0 + sw;
+        let sr = Rect::new(rx, by, sw, 28.0);
+        p.border_rect(
+            LAYER_MODAL,
+            rx,
+            by,
+            sw,
+            28.0,
+            6.0,
+            1.0,
+            p.pal.hairline,
+            p.pal.control,
+        );
+        p.text_center_y(
+            LAYER_MODAL,
+            sec,
+            rx + 14.0,
+            by + 14.0,
+            12.0,
+            Weight::NORMAL,
+            p.pal.text,
+            Family::SansSerif,
+            None,
+        );
+        hits.confirm_buttons.push(("confirm-secondary".into(), sr));
+    }
+    if cancel {
+        let cw = (p.measure("取消", 12.0, Weight::NORMAL, Family::SansSerif) + 28.0).max(64.0);
+        rx -= 10.0 + cw;
+        let cr = Rect::new(rx, by, cw, 28.0);
+        p.border_rect(
+            LAYER_MODAL,
+            rx,
+            by,
+            cw,
+            28.0,
+            6.0,
+            1.0,
+            p.pal.hairline,
+            p.pal.control,
+        );
+        p.text_center_y(
+            LAYER_MODAL,
+            "取消",
+            rx + 14.0,
+            by + 14.0,
+            12.0,
+            Weight::NORMAL,
+            p.pal.text,
+            Family::SansSerif,
+            None,
+        );
+        hits.confirm_buttons.push(("confirm-cancel".into(), cr));
+    }
+}
+
+fn paint_dialog(p: &mut Painter<'_>, s: &State, g: &Geom, kind: DialogKind, hits: &mut UiHits) {
+    p.rect(LAYER_MODAL, 0.0, 0.0, g.w, g.h, hexa(0x000000, 0.32));
     let (w, h, title) = match kind {
-        DialogKind::Settings => (440.0, 280.0, "偏好设置"),
+        DialogKind::Settings => (440.0, 404.0, "偏好设置"),
         DialogKind::Shortcuts => (720.0, 500.0, "键盘快捷键"),
         DialogKind::About => (420.0, 230.0, "关于 mdview"),
     };
     let x = (g.w - w) * 0.5;
     let y = (g.h - h) * 0.5;
     hits.dialog.card = Rect::new(x, y, w, h);
-    p.rrect(LAYER_MODAL, x - 6.0, y + 10.0, w + 12.0, h, 14.0, hexa(0x000000, 0.08));
+    p.rrect(
+        LAYER_MODAL,
+        x - 6.0,
+        y + 10.0,
+        w + 12.0,
+        h,
+        14.0,
+        hexa(0x000000, 0.08),
+    );
     p.border_rect(
         LAYER_MODAL,
         x,
@@ -2608,41 +3655,368 @@ fn paint_dialog(p: &mut Painter<'_>, s: &State, g: &Geom, kind: DialogKind, hits
     match kind {
         DialogKind::Settings => {
             let mut ry = y + 58.0;
-            p.text(LAYER_MODAL, "正文字体", x + 16.0, ry + 4.0, 12.0, Weight::NORMAL, p.pal.text2, None);
-            p.border_rect(LAYER_MODAL, x + 102.0, ry, w - 118.0, 26.0, 5.0, 1.0, p.pal.border, p.pal.control);
+            p.text(
+                LAYER_MODAL,
+                "正文字体",
+                x + 16.0,
+                ry + 4.0,
+                12.0,
+                Weight::NORMAL,
+                p.pal.text2,
+                None,
+            );
+            p.border_rect(
+                LAYER_MODAL,
+                x + 102.0,
+                ry,
+                w - 118.0,
+                26.0,
+                5.0,
+                1.0,
+                p.pal.border,
+                p.pal.control,
+            );
             let font_label = match s.prefs.font {
                 FontKind::Sans => "系统无衬线",
                 FontKind::Serif => "衬线（宋体类）",
                 FontKind::Mono => "等宽",
             };
-            p.text(LAYER_MODAL, font_label, x + 110.0, ry + 5.0, 12.0, Weight::NORMAL, p.pal.text, None);
+            p.text(
+                LAYER_MODAL,
+                font_label,
+                x + 110.0,
+                ry + 5.0,
+                12.0,
+                Weight::NORMAL,
+                p.pal.text,
+                None,
+            );
             ry += 44.0;
-            p.text(LAYER_MODAL, "字号", x + 16.0, ry + 4.0, 12.0, Weight::NORMAL, p.pal.text2, None);
+            p.text(
+                LAYER_MODAL,
+                "字号",
+                x + 16.0,
+                ry + 4.0,
+                12.0,
+                Weight::NORMAL,
+                p.pal.text2,
+                None,
+            );
             let minus = Rect::new(x + 102.0, ry, 26.0, 26.0);
             let plus = Rect::new(x + w - 42.0, ry, 26.0, 26.0);
-            p.border_rect(LAYER_MODAL, minus.x, minus.y, 26.0, 26.0, 5.0, 1.0, p.pal.hairline, p.pal.control);
-            p.text_center_y(LAYER_MODAL, "−", minus.x + 8.0, minus.y + 13.0, 13.0, Weight::NORMAL, p.pal.text, Family::SansSerif, None);
-            p.border_rect(LAYER_MODAL, plus.x, plus.y, 26.0, 26.0, 5.0, 1.0, p.pal.hairline, p.pal.control);
-            p.text_center_y(LAYER_MODAL, "+", plus.x + 8.0, plus.y + 12.0, 14.0, Weight::NORMAL, p.pal.text, Family::SansSerif, None);
-            p.rect(LAYER_MODAL, x + 138.0, ry + 11.0, w - 190.0, 4.0, p.pal.border);
-            p.text(LAYER_MODAL, &format!("{:.0} px", s.prefs.font_size), x + w - 150.0, ry + 5.0, 12.0, Weight::NORMAL, p.pal.text3, None);
-            hits.dialog_buttons.push(("font".into(), Rect::new(x + 102.0, ry - 44.0, w - 118.0, 26.0)));
+            p.border_rect(
+                LAYER_MODAL,
+                minus.x,
+                minus.y,
+                26.0,
+                26.0,
+                5.0,
+                1.0,
+                p.pal.hairline,
+                p.pal.control,
+            );
+            p.text_center_y(
+                LAYER_MODAL,
+                "−",
+                minus.x + 8.0,
+                minus.y + 13.0,
+                13.0,
+                Weight::NORMAL,
+                p.pal.text,
+                Family::SansSerif,
+                None,
+            );
+            p.border_rect(
+                LAYER_MODAL,
+                plus.x,
+                plus.y,
+                26.0,
+                26.0,
+                5.0,
+                1.0,
+                p.pal.hairline,
+                p.pal.control,
+            );
+            p.text_center_y(
+                LAYER_MODAL,
+                "+",
+                plus.x + 8.0,
+                plus.y + 12.0,
+                14.0,
+                Weight::NORMAL,
+                p.pal.text,
+                Family::SansSerif,
+                None,
+            );
+            p.rect(
+                LAYER_MODAL,
+                x + 138.0,
+                ry + 11.0,
+                w - 190.0,
+                4.0,
+                p.pal.border,
+            );
+            p.text(
+                LAYER_MODAL,
+                &format!("{:.0} px", s.prefs.font_size),
+                x + w - 150.0,
+                ry + 5.0,
+                12.0,
+                Weight::NORMAL,
+                p.pal.text3,
+                None,
+            );
+            hits.dialog_buttons.push((
+                "font".into(),
+                Rect::new(x + 102.0, ry - 44.0, w - 118.0, 26.0),
+            ));
             hits.dialog_buttons.push(("size-dec".into(), minus));
             hits.dialog_buttons.push(("size-inc".into(), plus));
             ry += 44.0;
-            p.text(LAYER_MODAL, "正文宽度", x + 16.0, ry + 4.0, 12.0, Weight::NORMAL, p.pal.text2, None);
+            p.text(
+                LAYER_MODAL,
+                "正文宽度",
+                x + 16.0,
+                ry + 4.0,
+                12.0,
+                Weight::NORMAL,
+                p.pal.text2,
+                None,
+            );
             let minus2 = Rect::new(x + 102.0, ry, 26.0, 26.0);
             let plus2 = Rect::new(x + w - 42.0, ry, 26.0, 26.0);
-            p.border_rect(LAYER_MODAL, minus2.x, minus2.y, 26.0, 26.0, 5.0, 1.0, p.pal.hairline, p.pal.control);
-            p.text_center_y(LAYER_MODAL, "−", minus2.x + 8.0, minus2.y + 13.0, 13.0, Weight::NORMAL, p.pal.text, Family::SansSerif, None);
-            p.border_rect(LAYER_MODAL, plus2.x, plus2.y, 26.0, 26.0, 5.0, 1.0, p.pal.hairline, p.pal.control);
-            p.text_center_y(LAYER_MODAL, "+", plus2.x + 8.0, plus2.y + 12.0, 14.0, Weight::NORMAL, p.pal.text, Family::SansSerif, None);
-            p.rect(LAYER_MODAL, x + 138.0, ry + 11.0, (w - 190.0) * ((s.prefs.width - 520.0) / 580.0).clamp(0.0, 1.0), 4.0, p.pal.accent);
-            p.rect(LAYER_MODAL, x + 138.0, ry + 11.0, w - 190.0, 4.0, p.pal.border.with_a(0.0));
-            p.text(LAYER_MODAL, &format!("{:.0} px", s.prefs.width), x + w - 150.0, ry + 5.0, 12.0, Weight::NORMAL, p.pal.text3, None);
+            p.border_rect(
+                LAYER_MODAL,
+                minus2.x,
+                minus2.y,
+                26.0,
+                26.0,
+                5.0,
+                1.0,
+                p.pal.hairline,
+                p.pal.control,
+            );
+            p.text_center_y(
+                LAYER_MODAL,
+                "−",
+                minus2.x + 8.0,
+                minus2.y + 13.0,
+                13.0,
+                Weight::NORMAL,
+                p.pal.text,
+                Family::SansSerif,
+                None,
+            );
+            p.border_rect(
+                LAYER_MODAL,
+                plus2.x,
+                plus2.y,
+                26.0,
+                26.0,
+                5.0,
+                1.0,
+                p.pal.hairline,
+                p.pal.control,
+            );
+            p.text_center_y(
+                LAYER_MODAL,
+                "+",
+                plus2.x + 8.0,
+                plus2.y + 12.0,
+                14.0,
+                Weight::NORMAL,
+                p.pal.text,
+                Family::SansSerif,
+                None,
+            );
+            p.rect(
+                LAYER_MODAL,
+                x + 138.0,
+                ry + 11.0,
+                (w - 190.0) * ((s.prefs.width - 520.0) / 580.0).clamp(0.0, 1.0),
+                4.0,
+                p.pal.accent,
+            );
+            p.rect(
+                LAYER_MODAL,
+                x + 138.0,
+                ry + 11.0,
+                w - 190.0,
+                4.0,
+                p.pal.border.with_a(0.0),
+            );
+            p.text(
+                LAYER_MODAL,
+                &format!("{:.0} px", s.prefs.width),
+                x + w - 150.0,
+                ry + 5.0,
+                12.0,
+                Weight::NORMAL,
+                p.pal.text3,
+                None,
+            );
             hits.dialog_buttons.push(("width-dec".into(), minus2));
             hits.dialog_buttons.push(("width-inc".into(), plus2));
             ry += 46.0;
+            p.text(
+                LAYER_MODAL,
+                "自动保存",
+                x + 16.0,
+                ry + 4.0,
+                12.0,
+                Weight::NORMAL,
+                p.pal.text2,
+                None,
+            );
+            let cb = Rect::new(x + 102.0, ry, 20.0, 20.0);
+            p.border_rect(
+                LAYER_MODAL,
+                cb.x,
+                cb.y,
+                20.0,
+                20.0,
+                4.0,
+                1.0,
+                p.pal.border,
+                if s.prefs.autosave {
+                    p.pal.accent
+                } else {
+                    p.pal.control
+                },
+            );
+            if s.prefs.autosave {
+                p.text_center_y(
+                    LAYER_MODAL,
+                    "✓",
+                    cb.x + 5.0,
+                    cb.y + 10.0,
+                    12.0,
+                    Weight::BOLD,
+                    white(),
+                    Family::SansSerif,
+                    None,
+                );
+            }
+            p.text(
+                LAYER_MODAL,
+                "每 5 秒静默写回原文件；未命名文档走崩溃备份",
+                x + 132.0,
+                ry + 4.0,
+                11.5,
+                Weight::NORMAL,
+                p.pal.text3,
+                None,
+            );
+            hits.dialog_buttons.push((
+                "autosave".into(),
+                Rect::new(x + 102.0, ry - 4.0, w - 118.0, 28.0),
+            ));
+            ry += 36.0;
+            p.text(
+                LAYER_MODAL,
+                "Tab 宽度",
+                x + 16.0,
+                ry + 4.0,
+                12.0,
+                Weight::NORMAL,
+                p.pal.text2,
+                None,
+            );
+            let tab_minus = Rect::new(x + 102.0, ry, 26.0, 26.0);
+            let tab_plus = Rect::new(x + w - 42.0, ry, 26.0, 26.0);
+            p.border_rect(
+                LAYER_MODAL,
+                tab_minus.x,
+                tab_minus.y,
+                26.0,
+                26.0,
+                5.0,
+                1.0,
+                p.pal.hairline,
+                p.pal.control,
+            );
+            p.text_center_y(
+                LAYER_MODAL,
+                "−",
+                tab_minus.x + 8.0,
+                tab_minus.y + 13.0,
+                13.0,
+                Weight::NORMAL,
+                p.pal.text,
+                Family::SansSerif,
+                None,
+            );
+            p.border_rect(
+                LAYER_MODAL,
+                tab_plus.x,
+                tab_plus.y,
+                26.0,
+                26.0,
+                5.0,
+                1.0,
+                p.pal.hairline,
+                p.pal.control,
+            );
+            p.text_center_y(
+                LAYER_MODAL,
+                "+",
+                tab_plus.x + 8.0,
+                tab_plus.y + 12.0,
+                14.0,
+                Weight::NORMAL,
+                p.pal.text,
+                Family::SansSerif,
+                None,
+            );
+            p.text(
+                LAYER_MODAL,
+                &format!("{} 空格", s.prefs.tab_width),
+                x + 140.0,
+                ry + 5.0,
+                12.0,
+                Weight::NORMAL,
+                p.pal.text,
+                None,
+            );
+            hits.dialog_buttons.push(("tab-dec".into(), tab_minus));
+            hits.dialog_buttons.push(("tab-inc".into(), tab_plus));
+            ry += 40.0;
+            p.text(
+                LAYER_MODAL,
+                "启动视图",
+                x + 16.0,
+                ry + 4.0,
+                12.0,
+                Weight::NORMAL,
+                p.pal.text2,
+                None,
+            );
+            p.border_rect(
+                LAYER_MODAL,
+                x + 102.0,
+                ry,
+                w - 118.0,
+                26.0,
+                5.0,
+                1.0,
+                p.pal.border,
+                p.pal.control,
+            );
+            p.text(
+                LAYER_MODAL,
+                mode_label(s.prefs.startup_view),
+                x + 110.0,
+                ry + 5.0,
+                12.0,
+                Weight::NORMAL,
+                p.pal.text,
+                None,
+            );
+            hits.dialog_buttons.push((
+                "startup-view".into(),
+                Rect::new(x + 102.0, ry, w - 118.0, 26.0),
+            ));
+            ry += 38.0;
             p.text(
                 LAYER_MODAL,
                 "偏好存在本机，重启后保留。",
@@ -2658,9 +4032,39 @@ fn paint_dialog(p: &mut Painter<'_>, s: &State, g: &Geom, kind: DialogKind, hits
             hits.dialog.ok = ok;
             hits.dialog.reset = reset;
             p.rrect(LAYER_MODAL, ok.x, ok.y, ok.w, ok.h, 6.0, p.pal.accent);
-            p.text_center_y(LAYER_MODAL, "完成", ok.x + 16.0, ok.y + 14.0, 12.0, Weight::MEDIUM, white(), Family::SansSerif, None);
-            p.border_rect(LAYER_MODAL, reset.x, reset.y, reset.w, reset.h, 6.0, 1.0, p.pal.hairline, p.pal.control);
-            p.text_center_y(LAYER_MODAL, "恢复默认", reset.x + 6.0, reset.y + 14.0, 12.0, Weight::NORMAL, p.pal.text, Family::SansSerif, None);
+            p.text_center_y(
+                LAYER_MODAL,
+                "完成",
+                ok.x + 16.0,
+                ok.y + 14.0,
+                12.0,
+                Weight::MEDIUM,
+                white(),
+                Family::SansSerif,
+                None,
+            );
+            p.border_rect(
+                LAYER_MODAL,
+                reset.x,
+                reset.y,
+                reset.w,
+                reset.h,
+                6.0,
+                1.0,
+                p.pal.hairline,
+                p.pal.control,
+            );
+            p.text_center_y(
+                LAYER_MODAL,
+                "恢复默认",
+                reset.x + 6.0,
+                reset.y + 14.0,
+                12.0,
+                Weight::NORMAL,
+                p.pal.text,
+                Family::SansSerif,
+                None,
+            );
         }
         DialogKind::Shortcuts => {
             let groups: [(&str, &[(&str, &str)]); 4] = [
@@ -2709,27 +4113,112 @@ fn paint_dialog(p: &mut Painter<'_>, s: &State, g: &Geom, kind: DialogKind, hits
             for (gi, (gname, items)) in groups.iter().enumerate() {
                 let cx = col_x[gi % 2];
                 let mut gy = y + 54.0 + (gi / 2) as f32 * 220.0;
-                p.text(LAYER_MODAL, gname, cx, gy, 12.0, Weight::SEMIBOLD, p.pal.muted, None);
+                p.text(
+                    LAYER_MODAL,
+                    gname,
+                    cx,
+                    gy,
+                    12.0,
+                    Weight::SEMIBOLD,
+                    p.pal.muted,
+                    None,
+                );
                 gy += 24.0;
                 for (keys, label) in items.iter() {
                     let kw = p.measure(keys, 11.0, Weight::NORMAL, Family::Monospace) + 12.0;
-                    p.border_rect(LAYER_MODAL, cx, gy, kw, 20.0, 4.0, 1.0, p.pal.border, p.pal.control);
-                    p.text_center_y(LAYER_MODAL, keys, cx + 6.0, gy + 10.0, 11.0, Weight::NORMAL, p.pal.text, Family::Monospace, None);
-                    p.text_center_y(LAYER_MODAL, label, cx + 140.0, gy + 10.0, 13.0, Weight::NORMAL, p.pal.text2, Family::SansSerif, None);
+                    p.border_rect(
+                        LAYER_MODAL,
+                        cx,
+                        gy,
+                        kw,
+                        20.0,
+                        4.0,
+                        1.0,
+                        p.pal.border,
+                        p.pal.control,
+                    );
+                    p.text_center_y(
+                        LAYER_MODAL,
+                        keys,
+                        cx + 6.0,
+                        gy + 10.0,
+                        11.0,
+                        Weight::NORMAL,
+                        p.pal.text,
+                        Family::Monospace,
+                        None,
+                    );
+                    p.text_center_y(
+                        LAYER_MODAL,
+                        label,
+                        cx + 140.0,
+                        gy + 10.0,
+                        13.0,
+                        Weight::NORMAL,
+                        p.pal.text2,
+                        Family::SansSerif,
+                        None,
+                    );
                     gy += 28.0;
                 }
             }
             let ok = Rect::new(x + w - 80.0, y + h - 44.0, 64.0, 28.0);
             hits.dialog.ok = ok;
             p.rrect(LAYER_MODAL, ok.x, ok.y, ok.w, ok.h, 6.0, p.pal.accent);
-            p.text_center_y(LAYER_MODAL, "知道了", ok.x + 10.0, ok.y + 14.0, 12.0, Weight::MEDIUM, white(), Family::SansSerif, None);
+            p.text_center_y(
+                LAYER_MODAL,
+                "知道了",
+                ok.x + 10.0,
+                ok.y + 14.0,
+                12.0,
+                Weight::MEDIUM,
+                white(),
+                Family::SansSerif,
+                None,
+            );
             let _ = &mut col_x;
         }
         DialogKind::About => {
-            p.rrect(LAYER_MODAL, x + 16.0, y + 54.0, 44.0, 44.0, 12.0, p.pal.accent_soft);
-            p.text_center_y(LAYER_MODAL, "M↓", x + 25.0, y + 76.0, 16.0, Weight::BOLD, p.pal.accent, Family::SansSerif, None);
-            p.text(LAYER_MODAL, APP_NAME, x + 72.0, y + 58.0, 15.0, Weight::SEMIBOLD, p.pal.text, None);
-            p.text(LAYER_MODAL, "版本 0.3.0", x + 72.0, y + 80.0, 12.0, Weight::NORMAL, p.pal.text3, None);
+            p.rrect(
+                LAYER_MODAL,
+                x + 16.0,
+                y + 54.0,
+                44.0,
+                44.0,
+                12.0,
+                p.pal.accent_soft,
+            );
+            p.text_center_y(
+                LAYER_MODAL,
+                "M↓",
+                x + 25.0,
+                y + 76.0,
+                16.0,
+                Weight::BOLD,
+                p.pal.accent,
+                Family::SansSerif,
+                None,
+            );
+            p.text(
+                LAYER_MODAL,
+                APP_NAME,
+                x + 72.0,
+                y + 58.0,
+                15.0,
+                Weight::SEMIBOLD,
+                p.pal.text,
+                None,
+            );
+            p.text(
+                LAYER_MODAL,
+                "版本 0.3.0",
+                x + 72.0,
+                y + 80.0,
+                12.0,
+                Weight::NORMAL,
+                p.pal.text3,
+                None,
+            );
             p.text(
                 LAYER_MODAL,
                 "一个用 Rust 写内核的 Markdown 编辑器：",
@@ -2753,7 +4242,17 @@ fn paint_dialog(p: &mut Painter<'_>, s: &State, g: &Geom, kind: DialogKind, hits
             let ok = Rect::new(x + w - 76.0, y + h - 44.0, 60.0, 28.0);
             hits.dialog.ok = ok;
             p.rrect(LAYER_MODAL, ok.x, ok.y, ok.w, ok.h, 6.0, p.pal.accent);
-            p.text_center_y(LAYER_MODAL, "关闭", ok.x + 16.0, ok.y + 14.0, 12.0, Weight::MEDIUM, white(), Family::SansSerif, None);
+            p.text_center_y(
+                LAYER_MODAL,
+                "关闭",
+                ok.x + 16.0,
+                ok.y + 14.0,
+                12.0,
+                Weight::MEDIUM,
+                white(),
+                Family::SansSerif,
+                None,
+            );
         }
     }
 }
@@ -2798,14 +4297,12 @@ fn column_at(text: &str, caret: usize) -> usize {
 // ---- 场景与入口 ------------------------------------------------------------
 
 fn load_fixture() -> (PathBuf, String) {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../src-tauri/tests/fixtures/syntax-all.md");
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../src-tauri/tests/fixtures/syntax-all.md");
     let path = std::path::absolute(&path).unwrap_or(path);
     let text = fs::read_to_string(&path)
         .map(normalize_newlines)
-        .unwrap_or_else(|_| {
-            "# mdview × GPU\n\n- 示例文档\n- 未能读取 syntax-all.md\n".to_string()
-        });
+        .unwrap_or_else(|_| "# mdview × GPU\n\n- 示例文档\n- 未能读取 syntax-all.md\n".to_string());
     (path, text)
 }
 
@@ -2822,6 +4319,7 @@ fn open_fixture(s: &mut State) {
     s.push_recent(&path);
     s.outline_active = 0;
     s.toast.clear();
+    s.toast_until = None;
 }
 
 fn apply_scene(s: &mut State, name: &str) {
@@ -2890,8 +4388,8 @@ fn apply_scene(s: &mut State, name: &str) {
         }
         "workspace" => {
             open_fixture(s);
-            let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../src-tauri/tests/fixtures");
+            let root =
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../src-tauri/tests/fixtures");
             let root = std::path::absolute(&root).unwrap_or(root);
             let mut files = Vec::new();
             collect_markdown(&root, &mut files, 0);
@@ -2932,13 +4430,19 @@ impl State {
             self.active = i;
             self.focus_field = FocusField::Doc;
             self.outline_active = 0;
-            self.toast(format!("已打开：{}", abs.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+            self.toast(format!(
+                "已打开：{}",
+                abs.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            ));
             return;
         }
         match read_file(&abs) {
-            Ok((text, enc)) => {
+            Ok((text, enc, crlf)) => {
                 let id = self.alloc_id();
-                let doc = Doc::from_text(id, Some(abs.clone()), text, enc);
+                let mut doc = Doc::from_text(id, Some(abs.clone()), text, enc);
+                doc.crlf = crlf;
                 if self.doc().pristine() {
                     let ai = self.active_index();
                     self.docs[ai] = doc;
@@ -2977,18 +4481,26 @@ impl State {
             self.open_path(path);
         }
     }
+    fn open_folder(&mut self, dir: PathBuf) {
+        self.workspace = Some(dir.clone());
+        self.workspace_scroll = 0;
+        self.refresh_workspace();
+        self.toast(format!("已打开：{}", dir.display()));
+    }
     fn open_folder_dialog(&mut self) {
         if let Some(dir) = rfd::FileDialog::new()
             .set_title("打开文件夹（作为工作区）")
             .pick_folder()
         {
-            self.workspace = Some(dir.clone());
-            self.refresh_workspace();
-            self.toast(format!("已打开：{}", dir.display()));
+            self.open_folder(dir);
         }
     }
-    fn save_active(&mut self, save_as: bool) {
-        let doc = self.doc();
+    /// 保存指定标签页；返回 false 表示用户取消另存为或写盘失败。
+    fn save_doc(&mut self, index: usize, save_as: bool) -> bool {
+        if index >= self.docs.len() {
+            return false;
+        }
+        let doc = &self.docs[index];
         let existing = if save_as { None } else { doc.path.clone() };
         let path = if let Some(p) = existing {
             Some(p)
@@ -3013,35 +4525,109 @@ impl State {
             }
             dlg.save_file()
         };
-        let Some(path) = path else { return };
+        let Some(path) = path else { return false };
         let abs = std::path::absolute(&path).unwrap_or(path);
-        let text = self.doc().text.clone();
-        let enc = self.doc().encoding;
-        match write_file(&abs, &text, enc) {
+        let text = self.docs[index].text.clone();
+        let enc = self.docs[index].encoding;
+        let crlf = self.docs[index].crlf;
+        match write_file(&abs, &text, enc, crlf) {
             Ok(()) => {
-                let doc = self.doc_mut();
+                let old_path = self.docs[index].path.clone();
+                let id = self.docs[index].id;
+                let doc = &mut self.docs[index];
                 doc.path = Some(abs.clone());
-                doc.saved = text;
+                doc.app.path = Some(abs.clone());
+                doc.mark_saved();
+                persist::remove_backup(old_path.as_deref(), id);
+                persist::remove_backup(Some(&abs), id);
                 let p = abs.clone();
                 self.push_recent(&p);
                 if self.workspace.is_some() {
                     self.refresh_workspace();
                 }
-                self.toast("已保存");
+                true
             }
-            Err(e) => self.toast(format!("保存失败：{e}")),
+            Err(e) => {
+                self.toast(format!("保存失败：{e}"));
+                false
+            }
         }
     }
+    fn save_active(&mut self, save_as: bool) {
+        let i = self.active_index();
+        if self.save_doc(i, save_as) {
+            self.toast("已保存");
+        }
+    }
+    /// 导出为自带样式的单文件 HTML，相对路径图片就地内联为 data URL。
+    fn export_html_dialog(&mut self) {
+        let (suggested, base_dir, title, text) = {
+            let doc = self.doc();
+            let suggested = doc
+                .path
+                .as_ref()
+                .map(|p| {
+                    p.with_extension("html")
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "未命名.html".into())
+                })
+                .unwrap_or_else(|| "未命名.html".into());
+            let base_dir = doc
+                .path
+                .as_ref()
+                .and_then(|p| p.parent())
+                .map(|p| p.to_path_buf())
+                .or_else(|| self.workspace.clone());
+            let title = doc
+                .path
+                .as_ref()
+                .and_then(|p| p.file_stem())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "未命名".into());
+            (suggested, base_dir, title, doc.text.clone())
+        };
+        let mut dlg = rfd::FileDialog::new()
+            .set_title("导出 HTML")
+            .add_filter("HTML", &["html"])
+            .set_file_name(suggested);
+        if let Some(dir) = base_dir.as_deref() {
+            dlg = dlg.set_directory(dir);
+        }
+        let Some(path) = dlg.save_file() else {
+            return;
+        };
+        let html = render_markdown_html(&text, base_dir.as_deref(), &title);
+        match fs::write(&path, html) {
+            Ok(()) => self.toast(format!("已导出：{}", path.display())),
+            Err(e) => self.toast(format!("导出失败：{e}")),
+        }
+    }
+    /// 重新加载入口：脏文档先确认，未命名文档直接提示。
     fn reload_active(&mut self) {
+        let Some(_) = self.doc().path.clone() else {
+            self.toast("当前文档尚未保存");
+            return;
+        };
+        if self.doc().dirty() {
+            let name = self.doc().name();
+            self.confirm = Some(ConfirmState::reload(&name));
+            return;
+        }
+        self.reload_now();
+    }
+    fn reload_now(&mut self) {
         let Some(path) = self.doc().path.clone() else {
             self.toast("当前文档尚未保存");
             return;
         };
         match read_file(&path) {
-            Ok((text, enc)) => {
+            Ok((text, enc, crlf)) => {
                 let id = self.doc().id;
-                let doc = Doc::from_text(id, Some(path), text, enc);
+                let mut doc = Doc::from_text(id, Some(path), text, enc);
+                doc.crlf = crlf;
                 let i = self.active_index();
+                persist::remove_backup(self.docs[i].path.as_deref(), self.docs[i].id);
                 self.docs[i] = doc;
                 self.toast("已重新加载");
             }
@@ -3070,14 +4656,23 @@ impl State {
             self.outline_active = 0;
         }
     }
-    fn close_doc(&mut self, i: usize) {
+    /// 请求关闭标签页：脏文档先弹确认，干净文档直接关闭。
+    fn request_close_doc(&mut self, i: usize) {
         if i >= self.docs.len() {
             return;
         }
         if self.docs[i].dirty() {
-            self.toast("有未保存的改动");
+            let name = self.docs[i].name();
+            self.confirm = Some(ConfirmState::close_tab(i, &name));
             return;
         }
+        self.close_doc_now(i);
+    }
+    fn close_doc_now(&mut self, i: usize) {
+        if i >= self.docs.len() {
+            return;
+        }
+        persist::remove_backup(self.docs[i].path.as_deref(), self.docs[i].id);
         if self.docs.len() == 1 {
             let id = self.alloc_id();
             self.docs[0] = Doc::untitled(id);
@@ -3092,77 +4687,341 @@ impl State {
         }
         self.outline_active = 0;
     }
-    fn wrap_selection(&mut self, prefix: &str, suffix: &str, placeholder: &str) {
+    fn enter_key(&mut self) {
         let doc = self.doc_mut();
-        doc.push_undo();
-        let range = doc.selection();
-        let selected = doc.text[range.clone()].to_string();
-        if selected.is_empty() {
-            let start = range.start;
-            let inner_start = start + prefix.len();
-            let inner_end = inner_start + placeholder.len();
-            let insert = format!("{prefix}{placeholder}{suffix}");
-            doc.text.replace_range(range, &insert);
-            doc.anchor = inner_start;
-            doc.focus = inner_end;
-        } else {
-            let insert = format!("{prefix}{selected}{suffix}");
-            let range_len = insert.len();
-            let start = range.start;
-            doc.text.replace_range(range, &insert);
-            doc.anchor = start;
-            doc.focus = start + range_len;
+        if doc.source_active {
+            doc.insert_text("\n");
+            return;
         }
-        doc.revision = doc.revision.saturating_add(1);
+        doc.send(Message::Newline);
+        doc.clamp();
+    }
+    fn hard_break_key(&mut self) {
+        let doc = self.doc_mut();
+        if doc.source_active {
+            doc.insert_text("\n");
+            return;
+        }
+        doc.send(Message::HardBreak);
+        doc.clamp();
+    }
+    fn backspace_key(&mut self) {
+        let doc = self.doc_mut();
+        if doc.source_active {
+            doc.delete_backward();
+        } else {
+            doc.send(Message::Backspace);
+            doc.clamp();
+        }
+    }
+    fn delete_key(&mut self) {
+        let doc = self.doc_mut();
+        if doc.source_active {
+            doc.delete_forward();
+        } else {
+            doc.send(Message::DeleteForward);
+            doc.clamp();
+        }
+    }
+    fn tab_key(&mut self, shift: bool) {
+        let width = self.prefs.tab_width.clamp(1, 8);
+        let doc = self.doc_mut();
+        if doc.source_active {
+            let r = doc.selection();
+            let (next, ns, ne) = edit::indent_lines(&doc.text, r.start, r.end, shift, width);
+            if next != doc.text {
+                doc.send(Message::ReplaceSource { text: next });
+                doc.anchor = ns;
+                doc.focus = ne;
+                doc.clamp();
+            }
+            return;
+        }
+        let in_table = doc.app.parsed.blocks.iter().any(|b| {
+            matches!(b.kind, mdview_markdown::BlockKind::Table)
+                && doc.focus >= b.byte.start
+                && doc.focus <= b.byte.end
+        });
+        if in_table {
+            doc.send(Message::TableMoveCell {
+                delta: if shift { -1 } else { 1 },
+            });
+        } else {
+            doc.app.indent_width = width;
+            doc.send(Message::Indent { outdent: shift });
+        }
+        doc.clamp();
+        self.scroll_to_caret = true;
+    }
+    fn table_op(&mut self, action: &str) {
+        let doc = self.doc_mut();
+        if doc.source_active {
+            let caret = doc.focus;
+            let text = doc.text.clone();
+            let result = match action {
+                "tbl-row-add" => edit::table_insert_row(&text, caret),
+                "tbl-row-del" => edit::table_delete_row(&text, caret),
+                "tbl-col-add" => edit::table_insert_col(&text, caret),
+                "tbl-col-del" => edit::table_delete_col(&text, caret),
+                "tbl-sort-asc" => edit::table_sort(&text, caret, true),
+                "tbl-sort-desc" => edit::table_sort(&text, caret, false),
+                _ => None,
+            };
+            if let Some((next, new_caret)) = result {
+                if next != doc.text {
+                    doc.send(Message::ReplaceSource { text: next });
+                    doc.anchor = new_caret;
+                    doc.focus = new_caret;
+                    doc.clamp();
+                    self.scroll_to_caret = true;
+                }
+                return;
+            }
+            self.toast("当前光标不在表格可操作的位置");
+            return;
+        }
+        let in_table = doc.app.parsed.blocks.iter().any(|b| {
+            matches!(b.kind, mdview_markdown::BlockKind::Table)
+                && doc.focus >= b.byte.start
+                && doc.focus <= b.byte.end
+        });
+        if !in_table {
+            self.toast("当前光标不在表格可操作的位置");
+            return;
+        }
+        let msg = match action {
+            "tbl-row-add" => Some(Message::TableInsertRow { after: true }),
+            "tbl-row-del" => Some(Message::TableDeleteRow),
+            "tbl-col-add" => Some(Message::TableInsertColumn { after: true }),
+            "tbl-col-del" => Some(Message::TableDeleteColumn),
+            "tbl-sort-asc" => Some(Message::TableSortColumn { descending: false }),
+            "tbl-sort-desc" => Some(Message::TableSortColumn { descending: true }),
+            _ => None,
+        };
+        if let Some(m) = msg {
+            doc.send(m);
+            doc.clamp();
+            self.scroll_to_caret = true;
+        }
+    }
+    /// 行内格式：交给 mdview-app 的 ToggleInline（包/摘/占位/跨块拒绝都在内核里）。
+    fn toggle_inline(&mut self, kind: edit::MarkerKind) {
+        let doc = self.doc_mut();
+        if doc.source_active {
+            let (prefix, suffix) = kind.markers();
+            let placeholder = kind.placeholder();
+            let range = doc.selection();
+            let selected = doc.text[range.clone()].to_string();
+            let inner = if selected.is_empty() {
+                placeholder.to_string()
+            } else {
+                selected.clone()
+            };
+            let insert = format!("{prefix}{inner}{suffix}");
+            let _ = doc.source_edit(range.clone(), &insert);
+            let inner_start = range.start + prefix.len();
+            doc.anchor = inner_start;
+            doc.focus = inner_start + inner.len();
+            doc.clamp();
+            self.scroll_to_caret = true;
+            return;
+        }
+        let ik = match kind {
+            edit::MarkerKind::Strong => InlineKind::Strong,
+            edit::MarkerKind::Em => InlineKind::Emphasis,
+            edit::MarkerKind::Strike => InlineKind::Strike,
+            edit::MarkerKind::Code => InlineKind::Code,
+        };
+        doc.send(Message::ToggleInline { kind: ik });
+        doc.clamp();
+        self.scroll_to_caret = true;
+    }
+    fn visual_line_edge(&self, end: bool) -> Option<usize> {
+        let lay = self.layout.as_ref()?;
+        let doc = self.doc();
+        lay.visual_line_edge(doc.focus, end)
+    }
+    fn insert_link(&mut self) {
+        let doc = self.doc_mut();
+        if doc.source_active {
+            let range = doc.selection();
+            let selected = doc.text[range.clone()].to_string();
+            let text = if selected.is_empty() {
+                "链接文字".to_string()
+            } else {
+                selected
+            };
+            let insert = format!("[{text}](https://)");
+            let _ = doc.source_edit(range.clone(), &insert);
+            let inner = range.start + 1;
+            doc.anchor = inner;
+            doc.focus = inner + text.len();
+            doc.clamp();
+            self.scroll_to_caret = true;
+            return;
+        }
+        doc.send(Message::InsertLink {
+            url: "https://".into(),
+            text: None,
+        });
+        doc.clamp();
         self.scroll_to_caret = true;
     }
     fn insert_at_selection(&mut self, snippet: &str) {
-        self.doc_mut().insert_text(snippet);
+        let doc = self.doc_mut();
+        if doc.source_active {
+            doc.insert_text(snippet);
+        } else {
+            doc.send(Message::InsertText {
+                text: snippet.to_string(),
+            });
+            doc.clamp();
+        }
         self.scroll_to_caret = true;
     }
-    fn insert_block_snippet(&mut self, block: &str) {
+    /// 光标是否落在「已渲染出来的图片块」里（只有真正解析到图片文件的块才按原子处理；
+    /// 路径失效退回 alt 文本的块仍然可以照常编辑源码）。
+    fn image_atom_focus(&self) -> Option<Range<usize>> {
+        if self.mode != Mode::Wysiwyg || self.doc().has_selection() {
+            return None;
+        }
+        let focus = self.doc().focus;
+        let lay = self.layout.as_ref()?;
+        lay.images
+            .iter()
+            .find(|img| focus >= img.block_start && focus <= img.block_end)
+            .map(|img| img.block_start..img.block_end)
+    }
+    /// 插入图片：选中的图片复制到文档同级 `assets/` 再写相对路径；重名自动改名，未保存的文档退回绝对路径。
+    fn insert_image_dialog(&mut self) {
+        let Some(src) = rfd::FileDialog::new()
+            .set_title("插入图片")
+            .add_filter("图片", &["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp"])
+            .pick_file()
+        else {
+            return;
+        };
+        let doc_path = self.doc().path.clone();
+        let alt = src
+            .file_stem()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "图片".into());
+        let target = if let Some(dir) = doc_path.as_deref().and_then(|p| p.parent()) {
+            let assets = dir.join("assets");
+            if let Err(e) = fs::create_dir_all(&assets) {
+                self.toast(format!("创建 assets 目录失败：{e}"));
+                return;
+            }
+            let name = src
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "image.png".into());
+            let mut candidate = assets.join(&name);
+            if candidate.exists() {
+                let stem = Path::new(&name)
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "图".into());
+                let ext = Path::new(&name)
+                    .extension()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let mut k = 1usize;
+                loop {
+                    let fname = if ext.is_empty() {
+                        format!("{stem}-{k}")
+                    } else {
+                        format!("{stem}-{k}.{ext}")
+                    };
+                    candidate = assets.join(fname);
+                    if !candidate.exists() {
+                        break;
+                    }
+                    k += 1;
+                }
+            }
+            if let Err(e) = fs::copy(&src, &candidate) {
+                self.toast(format!("复制图片失败：{e}"));
+                return;
+            }
+            candidate
+                .strip_prefix(dir)
+                .unwrap_or(&candidate)
+                .to_string_lossy()
+                .replace('\\', "/")
+        } else {
+            self.toast("文档尚未保存，插入的是绝对路径");
+            src.to_string_lossy().replace('\\', "/")
+        };
         let doc = self.doc_mut();
-        doc.push_undo();
-        let range = doc.selection();
-        let start = range.start;
-        let before = &doc.text[..start];
-        let after = &doc.text[range.end..];
-        let lead = if start > 0 && !before.ends_with("\n\n") {
-            if before.ends_with('\n') { "\n" } else { "\n\n" }
+        if doc.source_active {
+            let range = doc.selection();
+            let snippet = format!("![{alt}]({target})");
+            let pos = doc.source_edit(range, &snippet);
+            doc.anchor = pos;
+            doc.focus = pos;
+            doc.clamp();
         } else {
-            ""
-        };
-        let tail = if after.is_empty() || after.starts_with('\n') {
-            ""
+            doc.send(Message::InsertImage {
+                src: target,
+                alt: Some(alt),
+            });
+            doc.clamp();
+        }
+        self.scroll_to_caret = true;
+    }
+    /// 插入块级元素：交给 mdview-app 的 InsertBlock（空段落直接占用，否则另起一块）。
+    fn insert_block_kind(&mut self, kind: InsertKind) {
+        let doc = self.doc_mut();
+        if doc.source_active {
+            let snippet = match kind {
+                InsertKind::Table { .. } => {
+                    "| 列 1 | 列 2 | 列 3 |\n| --- | --- | --- |\n| 内容 | 内容 | 内容 |"
+                }
+                InsertKind::ThematicBreak => "---",
+                InsertKind::CodeBlock => "```\n\n```",
+                InsertKind::Quote => "> 引用",
+                InsertKind::TaskList => "- [ ] 待办事项",
+            };
+            let range = doc.selection();
+            let pos = doc.source_edit(range, snippet);
+            doc.anchor = pos;
+            doc.focus = pos;
+            doc.clamp();
         } else {
-            "\n"
-        };
-        let insert = format!("{lead}{block}{tail}");
-        doc.text.replace_range(range, &insert);
-        let pos = start + insert.len();
-        doc.anchor = pos;
-        doc.focus = pos;
-        doc.revision = doc.revision.saturating_add(1);
+            doc.send(Message::InsertBlock { kind });
+            doc.clamp();
+        }
         self.scroll_to_caret = true;
     }
     fn clipboard_copy(&mut self, cut: bool) {
-        let doc = self.doc();
+        let doc = self.doc_mut();
         let range = doc.selection();
         if range.is_empty() {
             return;
         }
-        let text = doc.text[range.clone()].to_string();
-        if let Ok(mut cb) = arboard::Clipboard::new() {
-            let _ = cb.set_text(text);
+        if doc.source_active {
+            let text = doc.text[range.clone()].to_string();
+            if let Ok(mut cb) = arboard::Clipboard::new() {
+                let _ = cb.set_text(text);
+            }
+            if cut {
+                let pos = doc.source_edit(range, "");
+                doc.anchor = pos;
+                doc.focus = pos;
+                doc.clamp();
+            }
+            return;
         }
-        if cut {
-            let doc = self.doc_mut();
-            doc.push_undo();
-            doc.text.replace_range(range.clone(), "");
-            doc.anchor = range.start;
-            doc.focus = range.start;
-            doc.revision = doc.revision.saturating_add(1);
+        let effects = doc.dispatch(if cut { Message::Cut } else { Message::Copy });
+        for e in effects {
+            if let Effect::Clipboard { text } = e {
+                if let Ok(mut cb) = arboard::Clipboard::new() {
+                    let _ = cb.set_text(text);
+                }
+            }
         }
+        doc.clamp();
     }
     fn clipboard_paste(&mut self) {
         let Ok(mut cb) = arboard::Clipboard::new() else {
@@ -3214,6 +5073,7 @@ impl State {
             .map(|b| (b.y - 80.0).max(0.0))
             .unwrap_or(0.0);
         self.doc_mut().scroll_y = target.min(max_scroll);
+        self.sync_outline();
     }
     fn replace_one(&mut self) {
         let ranges = match self.find_ranges_on(&self.doc().text) {
@@ -3228,7 +5088,19 @@ impl State {
             return;
         }
         let range = ranges[self.match_cursor.min(ranges.len() - 1)].clone();
-        let replacement = self.replace.text.clone();
+        let mut replacement = self.replace.text.clone();
+        // 正则模式下支持 $1 / ${name} 捕获组展开；普通查找按字面量替换
+        if self.regex_mode {
+            if let Ok(re) = self.build_find_regex() {
+                if let Some(caps) = re.captures_at(&self.doc().text, range.start) {
+                    if caps.get(0).map(|m| m.range()) == Some(range.clone()) {
+                        let mut expanded = String::new();
+                        caps.expand(&replacement, &mut expanded);
+                        replacement = expanded;
+                    }
+                }
+            }
+        }
         let matched = self.doc().text[range.clone()].to_string();
         let final_text = if self.preserve_case {
             preserve_case(&replacement, &matched)
@@ -3236,52 +5108,76 @@ impl State {
             replacement
         };
         let doc = self.doc_mut();
-        doc.push_undo();
-        let start = range.start;
-        doc.text.replace_range(range, &final_text);
-        doc.anchor = start;
-        doc.focus = start;
-        doc.revision = doc.revision.saturating_add(1);
+        let cs = doc.app.document.byte_to_char(range.start);
+        let ce = doc.app.document.byte_to_char(range.end);
+        doc.send(Message::Edit {
+            span: cs..ce,
+            insert: final_text,
+        });
+        doc.clamp();
         self.toast("已替换");
     }
     fn replace_all(&mut self) {
-        let ranges = match self.find_ranges_on(&self.doc().text) {
+        let re = match self.build_find_regex() {
             Ok(r) => r,
             Err(()) => {
                 self.toast("无效正则");
                 return;
             }
         };
-        if ranges.is_empty() {
+        let src = self.doc().text.clone();
+        let scope = self.find_scope.clone();
+        let preserve = self.preserve_case;
+        let template = self.replace.text.clone();
+        let regex_mode = self.regex_mode;
+        let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+        let mut last = 0usize;
+        for caps in re.captures_iter(&src) {
+            let Some(m) = caps.get(0) else { continue };
+            let range = m.start()..m.end();
+            if range.start == range.end || range.start < last {
+                continue;
+            }
+            if let Some(sc) = &scope {
+                if range.start < sc.start || range.end > sc.end {
+                    continue;
+                }
+            }
+            let matched = &src[range.clone()];
+            let replacement = if regex_mode {
+                let mut expanded = String::new();
+                caps.expand(&template, &mut expanded);
+                expanded
+            } else {
+                template.clone()
+            };
+            let final_text = if preserve {
+                preserve_case(&replacement, matched)
+            } else {
+                replacement
+            };
+            last = range.end;
+            edits.push((range, final_text));
+        }
+        if edits.is_empty() {
             self.toast("没有可替换的匹配");
             return;
         }
-        let replacement = self.replace.text.clone();
-        let preserve = self.preserve_case;
+        let count = edits.len();
         let doc = self.doc_mut();
-        doc.push_undo();
-        let src = doc.text.clone();
-        let mut next = String::with_capacity(src.len());
-        let mut last = 0usize;
-        for range in &ranges {
-            if range.start < last || range.end > src.len() {
-                continue;
-            }
-            next.push_str(&src[last..range.start]);
-            let matched = &src[range.clone()];
-            if preserve {
-                next.push_str(&preserve_case(&replacement, matched));
-            } else {
-                next.push_str(&replacement);
-            }
-            last = range.end;
+        let spans: Vec<(Range<usize>, String)> = edits
+            .into_iter()
+            .map(|(r, text)| {
+                (
+                    doc.app.document.byte_to_char(r.start)..doc.app.document.byte_to_char(r.end),
+                    text,
+                )
+            })
+            .collect();
+        for (span, insert) in spans.into_iter().rev() {
+            doc.send(Message::Edit { span, insert });
         }
-        next.push_str(&src[last..]);
-        let count = ranges.len();
-        doc.text = next;
-        doc.anchor = 0;
-        doc.focus = 0;
-        doc.revision = doc.revision.saturating_add(1);
+        doc.select_bytes(0, 0);
         self.match_cursor = 0;
         self.toast(format!("已替换 {count} 处"));
     }
@@ -3308,6 +5204,27 @@ impl State {
         let max = self.max_scroll();
         let d = self.doc_mut();
         d.scroll_y = (d.scroll_y + dy).clamp(0.0, max);
+        self.sync_outline();
+    }
+    /// 按真实标题坐标同步当前大纲项（基准线在正文顶部下方 80px，不用滚动百分比）。
+    fn sync_outline(&mut self) {
+        let Some(lay) = &self.layout else {
+            return;
+        };
+        if lay.outline.is_empty() {
+            self.outline_active = 0;
+            return;
+        }
+        let baseline = self.doc().scroll_y + 80.0;
+        let mut active = 0usize;
+        for (i, h) in lay.outline.iter().enumerate() {
+            if h.y <= baseline {
+                active = i;
+            } else {
+                break;
+            }
+        }
+        self.outline_active = active;
     }
 }
 
@@ -3422,7 +5339,11 @@ fn word_range(text: &str, pos: usize) -> (usize, usize) {
 
 fn ensure_caret_visible(state: &mut State) {
     let g = state.geom();
-    let Some(cr) = state.layout.as_ref().and_then(|l| l.caret_rect(state.doc().focus)) else {
+    let Some(cr) = state
+        .layout
+        .as_ref()
+        .and_then(|l| l.caret_rect(state.doc().focus))
+    else {
         return;
     };
     let view_top = g.body_top + 12.0;
@@ -3439,6 +5360,7 @@ fn ensure_caret_visible(state: &mut State) {
         let max = state.max_scroll();
         let d = state.doc_mut();
         d.scroll_y = (d.scroll_y + delta).clamp(0.0, max);
+        state.sync_outline();
     }
 }
 
@@ -3456,12 +5378,28 @@ struct WindowApp {
     initial_file: Option<PathBuf>,
     scene_cache: Option<Scene>,
     needs_repaint: bool,
+    desired_x: Option<f32>,
+    last_watch: Instant,
+    last_periodic: Instant,
+    last_config_sync: Instant,
+    saved_cfg: persist::StoredConfig,
+    saved_recent: Vec<PathBuf>,
 }
 
 impl WindowApp {
     fn new(initial_file: Option<PathBuf>) -> Self {
+        let mut state = State::new();
+        state.load_persisted();
+        let saved_cfg = state.stored_config();
+        let saved_recent = state.recent.clone();
+        let recovered = persist::list_backups();
+        if !recovered.is_empty() {
+            state.confirm = Some(ConfirmState::recover(recovered.len()));
+            state.pending_recovery = recovered;
+        }
+        let now = Instant::now();
         Self {
-            state: State::new(),
+            state,
             window: None,
             gpu: None,
             modifiers: ModifiersState::empty(),
@@ -3472,7 +5410,77 @@ impl WindowApp {
             initial_file,
             scene_cache: None,
             needs_repaint: true,
+            desired_x: None,
+            last_watch: now,
+            last_periodic: now,
+            last_config_sync: now,
+            saved_cfg,
+            saved_recent,
         }
+    }
+
+    /// 周期巡检：外部修改（400ms）、配置落盘（1s）、自动保存与崩溃备份（5s）。
+    fn tick(&mut self) {
+        let now = Instant::now();
+        if self.state.expire_toast(now) {
+            self.invalidate();
+        }
+        if now.duration_since(self.last_watch) >= Duration::from_millis(400) {
+            self.last_watch = now;
+            if self.state.check_external() {
+                self.invalidate();
+            }
+        }
+        if now.duration_since(self.last_config_sync) >= Duration::from_millis(1000) {
+            self.last_config_sync = now;
+            let cfg = self.state.stored_config();
+            if cfg != self.saved_cfg {
+                let _ = persist::save_config(&cfg);
+                self.saved_cfg = cfg;
+            }
+            if self.state.recent != self.saved_recent {
+                let _ = persist::save_recent(&self.state.recent);
+                self.saved_recent = self.state.recent.clone();
+            }
+        }
+        if now.duration_since(self.last_periodic) >= Duration::from_secs(5) {
+            self.last_periodic = now;
+            if self.state.auto_save_and_backup() {
+                self.invalidate();
+            }
+        }
+    }
+
+    /// 拖选到正文可视区上下边缘时自动滚动（指针不动也持续滚），并把选区落到指针处。
+    fn drag_autoscroll(&mut self) -> bool {
+        if !self.state.mouse_selecting || self.state.mode == Mode::Reading {
+            return false;
+        }
+        let g = self.state.geom();
+        let (x, y) = self.cursor;
+        if x < g.sidebar_w {
+            return false;
+        }
+        let edge = 48.0f32;
+        let speed = if y > g.body_bottom - edge {
+            let depth = (y - (g.body_bottom - edge)).clamp(0.0, edge) / edge;
+            24.0 * depth
+        } else if y < g.body_top + edge {
+            let depth = ((g.body_top + edge) - y).clamp(0.0, edge) / edge;
+            -24.0 * depth
+        } else {
+            return false;
+        };
+        self.state.scroll_by(speed);
+        let py = y.clamp(g.body_top + 1.0, g.body_bottom - 1.0);
+        if let Some(src) = hit_doc(&self.state, (x, py)) {
+            let doc = self.state.doc_mut();
+            doc.click_byte(src, true);
+            doc.clamp();
+        }
+        self.state.scroll_to_caret = false;
+        self.invalidate();
+        true
     }
 
     fn request_redraw(&self) {
@@ -3491,6 +5499,9 @@ impl WindowApp {
         let Some(window) = self.window.clone() else {
             return;
         };
+        if self.state.expire_toast(Instant::now()) {
+            self.needs_repaint = true;
+        }
         let rebuilt = if self.needs_repaint || self.scene_cache.is_none() {
             let Some(gpu) = self.gpu.as_mut() else { return };
             let fs = &mut gpu.gpu.font_system;
@@ -3608,12 +5619,105 @@ impl WindowApp {
                     FontKind::Mono => FontKind::Sans,
                 };
             }
-            "size-dec" => self.state.prefs.font_size = (self.state.prefs.font_size - 1.0).clamp(11.0, 24.0),
-            "size-inc" => self.state.prefs.font_size = (self.state.prefs.font_size + 1.0).clamp(11.0, 24.0),
-            "width-dec" => self.state.prefs.width = (self.state.prefs.width - 20.0).clamp(520.0, 1100.0),
-            "width-inc" => self.state.prefs.width = (self.state.prefs.width + 20.0).clamp(520.0, 1100.0),
+            "size-dec" => {
+                self.state.prefs.font_size = (self.state.prefs.font_size - 1.0).clamp(11.0, 24.0)
+            }
+            "size-inc" => {
+                self.state.prefs.font_size = (self.state.prefs.font_size + 1.0).clamp(11.0, 24.0)
+            }
+            "width-dec" => {
+                self.state.prefs.width = (self.state.prefs.width - 20.0).clamp(520.0, 1100.0)
+            }
+            "width-inc" => {
+                self.state.prefs.width = (self.state.prefs.width + 20.0).clamp(520.0, 1100.0)
+            }
+            "tab-dec" => {
+                self.state.prefs.tab_width = self.state.prefs.tab_width.saturating_sub(1).max(1)
+            }
+            "tab-inc" => self.state.prefs.tab_width = (self.state.prefs.tab_width + 1).min(8),
+            "startup-view" => {
+                self.state.prefs.startup_view = match self.state.prefs.startup_view {
+                    Mode::Wysiwyg => Mode::Reading,
+                    Mode::Reading => Mode::Source,
+                    Mode::Source => Mode::Wysiwyg,
+                }
+            }
+            "autosave" => self.state.prefs.autosave = !self.state.prefs.autosave,
             _ => {}
         }
+    }
+
+    /// 关闭窗口入口：有未保存改动先确认，否则直接退出。
+    fn request_close(&mut self) {
+        let dirty = self.state.docs.iter().filter(|d| d.dirty()).count();
+        if dirty == 0 {
+            self.should_exit = true;
+            return;
+        }
+        self.state.confirm = Some(ConfirmState::close_window(dirty));
+        self.invalidate();
+    }
+
+    /// 确认框按钮处理。
+    fn handle_confirm(&mut self, action: &str) {
+        let Some(confirm) = self.state.confirm.clone() else {
+            return;
+        };
+        match action {
+            "confirm-cancel" => {
+                self.state.confirm = None;
+            }
+            "confirm-primary" => {
+                self.state.confirm = None;
+                match confirm.kind {
+                    ConfirmKind::CloseWindow => {
+                        let ok = self.save_dirty_all();
+                        if ok {
+                            self.state.save_persisted();
+                            self.should_exit = true;
+                        }
+                    }
+                    ConfirmKind::CloseTab(i) => {
+                        if self.state.docs.get(i).is_some_and(|d| d.dirty()) {
+                            if self.state.save_doc(i, false) {
+                                self.state.close_doc_now(i);
+                            }
+                        } else {
+                            self.state.close_doc_now(i);
+                        }
+                    }
+                    ConfirmKind::Reload => self.state.reload_now(),
+                    ConfirmKind::RecoverBackups => self.state.apply_recovery(),
+                }
+            }
+            "confirm-secondary" => {
+                self.state.confirm = None;
+                match confirm.kind {
+                    ConfirmKind::CloseWindow => {
+                        for d in &self.state.docs {
+                            persist::remove_backup(d.path.as_deref(), d.id);
+                        }
+                        self.state.save_persisted();
+                        self.should_exit = true;
+                    }
+                    ConfirmKind::CloseTab(i) => self.state.close_doc_now(i),
+                    ConfirmKind::Reload => {}
+                    ConfirmKind::RecoverBackups => self.state.discard_recovery(),
+                }
+            }
+            _ => {}
+        }
+        self.invalidate();
+    }
+
+    /// 逐个保存所有脏文档；任一取消或失败则中止并返回 false。
+    fn save_dirty_all(&mut self) -> bool {
+        for i in 0..self.state.docs.len() {
+            if self.state.docs[i].dirty() && !self.state.save_doc(i, false) {
+                return false;
+            }
+        }
+        true
     }
 
     fn run_action(&mut self, action: &str) {
@@ -3624,12 +5728,13 @@ impl WindowApp {
             "open-folder" => self.state.open_folder_dialog(),
             "save" => self.state.save_active(false),
             "save-as" => self.state.save_active(true),
+            "export-html" => self.state.export_html_dialog(),
             "reload-file" => self.state.reload_active(),
             "close-tab" => {
                 let i = self.state.active_index();
-                self.state.close_doc(i);
+                self.state.request_close_doc(i);
             }
-            "close-window" => self.should_exit = true,
+            "close-window" => self.request_close(),
             "settings" => self.state.dialog = Some(DialogKind::Settings),
             "shortcuts" => self.state.dialog = Some(DialogKind::Shortcuts),
             "about" => self.state.dialog = Some(DialogKind::About),
@@ -3641,34 +5746,45 @@ impl WindowApp {
                 self.state.doc_mut().redo();
                 self.state.scroll_to_caret = true;
             }
-            "bold" => self.state.wrap_selection("**", "**", "粗体文字"),
-            "italic" => self.state.wrap_selection("*", "*", "斜体文字"),
-            "strike" => self.state.wrap_selection("~~", "~~", "删除线文字"),
-            "inline-code" => self.state.wrap_selection("`", "`", "代码"),
+            "bold" => self.state.toggle_inline(edit::MarkerKind::Strong),
+            "italic" => self.state.toggle_inline(edit::MarkerKind::Em),
+            "strike" => self.state.toggle_inline(edit::MarkerKind::Strike),
+            "inline-code" => self.state.toggle_inline(edit::MarkerKind::Code),
+            "insert-image" => self.state.insert_image_dialog(),
+            "open-config-dir" => {
+                if !open_dir(&persist::config_dir()) {
+                    self.state.toast("无法打开配置目录");
+                }
+            }
+            "open-backups-dir" => {
+                if !open_dir(&persist::backups_dir()) {
+                    self.state.toast("无法打开备份目录");
+                }
+            }
             "cut" => self.state.clipboard_copy(true),
             "copy" => self.state.clipboard_copy(false),
             "paste" => self.state.clipboard_paste(),
-            "select-all" => {
-                let d = self.state.doc_mut();
-                d.anchor = 0;
-                d.focus = d.text.len();
-            }
+            "select-all" => self.state.doc_mut().select_all(),
             "find" => self.state.open_find(false),
             "replace" => self.state.open_find(true),
-            "insert-link" => self.state.wrap_selection("[", "](https://)", "链接文字"),
-            "insert-table" => self.state.insert_block_snippet("| 列 1 | 列 2 | 列 3 |\n| --- | --- | --- |\n| 内容 | 内容 | 内容 |"),
-            "insert-hr" => self.state.insert_block_snippet("---"),
-            "insert-code" => self.state.insert_block_snippet("```\n\n```"),
-            "insert-quote" => self.state.insert_block_snippet("> 引用"),
-            "insert-task" => self.state.insert_block_snippet("- [ ] 待办事项"),
+            "insert-link" => self.state.insert_link(),
+            "insert-table" => self
+                .state
+                .insert_block_kind(InsertKind::Table { rows: 2, cols: 3 }),
+            "insert-hr" => self.state.insert_block_kind(InsertKind::ThematicBreak),
+            "insert-code" => self.state.insert_block_kind(InsertKind::CodeBlock),
+            "insert-quote" => self.state.insert_block_kind(InsertKind::Quote),
+            "insert-task" => self.state.insert_block_kind(InsertKind::TaskList),
             "theme-system" => self.state.theme = ThemeMode::System,
             "theme-light" => self.state.theme = ThemeMode::Light,
             "theme-dark" => self.state.theme = ThemeMode::Dark,
-            "mode-wysiwyg" => self.state.mode = Mode::Wysiwyg,
-            "mode-reading" => self.state.mode = Mode::Reading,
-            "mode-source" => self.state.mode = Mode::Source,
+            "mode-wysiwyg" => self.state.set_mode(Mode::Wysiwyg),
+            "mode-reading" => self.state.set_mode(Mode::Reading),
+            "mode-source" => self.state.set_mode(Mode::Source),
             "outline-prev" | "outline-next" => {
-                let Some(lay) = &self.state.layout else { return };
+                let Some(lay) = &self.state.layout else {
+                    return;
+                };
                 let n = lay.outline.len();
                 if n == 0 {
                     self.state.toast("文档没有标题");
@@ -3689,15 +5805,15 @@ impl WindowApp {
             }
             "doc-start" => {
                 let d = self.state.doc_mut();
-                d.anchor = 0;
-                d.focus = 0;
+                d.select_bytes(0, 0);
+                d.clamp();
                 d.scroll_y = 0.0;
             }
             "doc-end" => {
                 let len = self.state.doc().text.len();
                 let d = self.state.doc_mut();
-                d.anchor = len;
-                d.focus = len;
+                d.select_bytes(len, len);
+                d.clamp();
                 self.state.scroll_to_caret = true;
             }
             "prev-tab" | "next-tab" => {
@@ -3776,6 +5892,18 @@ impl WindowApp {
             let _ = window.drag_resize_window(dir);
             return;
         }
+        // 确认框
+        if self.state.confirm.is_some() {
+            let hits = self.state.hits.clone();
+            for (name, r) in &hits.confirm_buttons {
+                if r.hit(p) {
+                    let a = name.clone();
+                    self.handle_confirm(&a);
+                    return;
+                }
+            }
+            return;
+        }
         // 弹窗
         if self.state.dialog.is_some() {
             let hits = self.state.hits.clone();
@@ -3844,7 +5972,7 @@ impl WindowApp {
             return;
         }
         if self.state.hits.tb_close.hit(p) {
-            self.should_exit = true;
+            self.request_close();
             return;
         }
         for (menu, r) in self.state.hits.menu_buttons.clone() {
@@ -3875,7 +6003,7 @@ impl WindowApp {
         // 标签栏
         for (i, tab_r, close_r) in self.state.hits.tabs.clone() {
             if close_r.hit(p) {
-                self.state.close_doc(i);
+                self.state.request_close_doc(i);
                 return;
             }
             if tab_r.hit(p) {
@@ -3886,6 +6014,15 @@ impl WindowApp {
         if self.state.hits.tab_new.hit(p) {
             self.state.new_tab();
             return;
+        }
+        // 表格工具条
+        for (action, r) in self.state.hits.table_buttons.clone() {
+            if r.hit(p) {
+                let a = action.clone();
+                self.state.table_op(&a);
+                self.invalidate();
+                return;
+            }
         }
         // 查找栏
         if self.state.find_open && self.handle_find_click(p) {
@@ -3928,28 +6065,50 @@ impl WindowApp {
             g.w - g.sidebar_w,
             g.body_bottom - g.body_top,
         );
+        if doc_rect.hit(p) && self.state.mode == Mode::Reading {
+            if let Some(src) = hit_doc(&self.state, p) {
+                if let Some(link) = doc::link_at(&self.state.doc().text, src) {
+                    if !link.is_image && !open_url(&link.url) {
+                        self.state.toast("无法打开链接");
+                        self.invalidate();
+                    }
+                }
+            }
+            return;
+        }
         if doc_rect.hit(p) && self.state.mode != Mode::Reading {
             self.state.focus_field = FocusField::Doc;
             self.state.find_menu_open = false;
+            self.desired_x = None;
+            // 编辑态 Ctrl/Cmd+Click 打开外链（单击仍落光标）
+            if self.modifiers.control_key() || self.modifiers.super_key() {
+                if let Some(src) = hit_doc(&self.state, p) {
+                    if let Some(link) = doc::link_at(&self.state.doc().text, src) {
+                        if !link.is_image {
+                            if !open_url(&link.url) {
+                                self.state.toast("无法打开链接");
+                                self.invalidate();
+                            }
+                            return;
+                        }
+                    }
+                }
+            }
             if let Some(src) = hit_doc(&self.state, p) {
                 let now = Instant::now();
-                let double = self
-                    .state
-                    .last_click
-                    .is_some_and(|(t, pos)| now.duration_since(t) < Duration::from_millis(400) && pos == src);
+                let double = self.state.last_click.is_some_and(|(t, pos)| {
+                    now.duration_since(t) < Duration::from_millis(400) && pos == src
+                });
                 let shift = self.modifiers.shift_key();
                 let doc = self.state.doc_mut();
                 if double {
                     let (a, b) = word_range(&doc.text, src);
-                    doc.anchor = a;
-                    doc.focus = b;
-                    self.state.last_click = None;
-                } else if shift {
-                    doc.focus = src;
+                    doc.select_bytes(a, b);
                     doc.clamp();
+                    self.state.last_click = None;
                 } else {
-                    doc.anchor = src;
-                    doc.focus = src;
+                    doc.click_byte(src, shift);
+                    doc.clamp();
                 }
                 self.state.mouse_selecting = true;
             }
@@ -3957,22 +6116,47 @@ impl WindowApp {
     }
 
     fn handle_key(&mut self, ev: &KeyEvent) {
+        if self.state.confirm.is_some() {
+            if ev.logical_key == Key::Named(NamedKey::Escape) {
+                self.state.confirm = None;
+            }
+            return;
+        }
         if self.state.dialog.is_some() {
             if ev.logical_key == Key::Named(NamedKey::Escape) {
                 self.state.dialog = None;
             }
             return;
         }
+        if ev.logical_key == Key::Named(NamedKey::F1) {
+            self.run_action("shortcuts");
+            return;
+        }
         let ctrl = self.modifiers.control_key() || self.modifiers.super_key();
         let shift = self.modifiers.shift_key();
         let alt = self.modifiers.alt_key();
         let key = &ev.logical_key;
+        let vertical = matches!(
+            key,
+            Key::Named(NamedKey::ArrowUp) | Key::Named(NamedKey::ArrowDown)
+        );
+        if !vertical {
+            self.desired_x = None;
+        }
         if ctrl {
             let ch = match key {
                 Key::Character(s) => Some(s.to_lowercase()),
                 Key::Named(NamedKey::Tab) => {
                     let a = if shift { "prev-tab" } else { "next-tab" };
                     self.run_action(a);
+                    return;
+                }
+                Key::Named(NamedKey::Home) => {
+                    self.run_action("doc-start");
+                    return;
+                }
+                Key::Named(NamedKey::End) => {
+                    self.run_action("doc-end");
                     return;
                 }
                 _ => None,
@@ -3996,7 +6180,7 @@ impl WindowApp {
                     "y" => self.run_action("redo"),
                     "a" => self.run_action("select-all"),
                     "b" => self.run_action("bold"),
-                    "i" => self.run_action("italic"),
+                    "i" => self.run_action(if shift { "insert-image" } else { "italic" }),
                     "e" => self.run_action("inline-code"),
                     "k" => self.run_action("insert-link"),
                     "x" => {
@@ -4082,18 +6266,24 @@ impl WindowApp {
             Key::Named(NamedKey::Home) => self.caret_to_line_edge(false, extend),
             Key::Named(NamedKey::End) => self.caret_to_line_edge(true, extend),
             Key::Named(NamedKey::Backspace) => {
-                self.state.doc_mut().delete_backward();
+                self.state.backspace_key();
                 self.state.scroll_to_caret = true;
             }
             Key::Named(NamedKey::Delete) => {
-                self.state.doc_mut().delete_forward();
+                self.state.delete_key();
                 self.state.scroll_to_caret = true;
             }
             Key::Named(NamedKey::Enter) => {
-                self.state.insert_at_selection("\n");
+                if shift {
+                    self.state.hard_break_key();
+                } else {
+                    self.state.enter_key();
+                }
+                self.state.scroll_to_caret = true;
             }
             Key::Named(NamedKey::Tab) => {
-                self.state.insert_at_selection("  ");
+                self.state.tab_key(shift);
+                self.state.scroll_to_caret = true;
             }
             Key::Named(NamedKey::PageUp) => self.state.scroll_by(-500.0),
             Key::Named(NamedKey::PageDown) => self.state.scroll_by(500.0),
@@ -4111,6 +6301,15 @@ impl WindowApp {
 
     fn move_caret_horizontal(&mut self, dir: isize, extend: bool) {
         let doc = self.state.doc_mut();
+        if !doc.source_active {
+            doc.send(Message::MoveCaret {
+                delta: if dir < 0 { -1 } else { 1 },
+                extend,
+            });
+            doc.clamp();
+            self.state.scroll_to_caret = true;
+            return;
+        }
         if doc.has_selection() && !extend {
             let r = doc.selection();
             let pos = if dir < 0 { r.start } else { r.end };
@@ -4137,25 +6336,44 @@ impl WindowApp {
     fn move_caret_vertical(&mut self, dir: isize, extend: bool) {
         let g = self.state.geom();
         let doc = self.state.doc();
-        let Some(cr) = self.state.layout.as_ref().and_then(|l| l.caret_rect(doc.focus)) else {
+        let Some(cr) = self
+            .state
+            .layout
+            .as_ref()
+            .and_then(|l| l.caret_rect(doc.focus))
+        else {
             return;
         };
-        let screen_x = g.doc_x + cr[0] + 1.0;
+        // 上下移动保持期望列（经过短行不缩水），直到水平移动 / 点击 / 编辑
+        let x = self.desired_x.unwrap_or(cr[0]);
+        let screen_x = g.doc_x + x + 1.0;
         let screen_y = g.doc_top + cr[1] - doc.scroll_y + if dir < 0 { -4.0 } else { cr[3] + 4.0 };
         if let Some(src) = hit_doc(&self.state, (screen_x, screen_y)) {
             let doc = self.state.doc_mut();
-            if extend {
-                doc.focus = src;
-            } else {
-                doc.anchor = src;
-                doc.focus = src;
-            }
+            doc.click_byte(src, extend);
             doc.clamp();
             self.state.scroll_to_caret = true;
+            self.desired_x = Some(x);
         }
     }
 
     fn caret_to_line_edge(&mut self, end: bool, extend: bool) {
+        // 优先按视觉行（软换行后的行首/行尾）；拿不到时退回逻辑行
+        if let Some(pos) = self.state.visual_line_edge(end) {
+            let doc = self.state.doc_mut();
+            doc.focus_byte_with(
+                pos,
+                extend,
+                if end {
+                    mdview_markdown::Gravity::Downstream
+                } else {
+                    mdview_markdown::Gravity::Upstream
+                },
+            );
+            doc.clamp();
+            self.state.scroll_to_caret = true;
+            return;
+        }
         let doc = self.state.doc_mut();
         let pos = if end {
             doc.text[doc.focus.min(doc.text.len())..]
@@ -4168,12 +6386,15 @@ impl WindowApp {
                 .map(|i| i + 1)
                 .unwrap_or(0)
         };
-        if extend {
-            doc.focus = pos;
-        } else {
-            doc.anchor = pos;
-            doc.focus = pos;
-        }
+        doc.focus_byte_with(
+            pos,
+            extend,
+            if end {
+                mdview_markdown::Gravity::Downstream
+            } else {
+                mdview_markdown::Gravity::Upstream
+            },
+        );
         doc.clamp();
         self.state.scroll_to_caret = true;
     }
@@ -4184,12 +6405,26 @@ impl WindowApp {
             Ime::Disabled => {
                 self.state.ime_enabled = false;
                 self.state.preedit.clear();
+                let doc = self.state.doc_mut();
+                if doc.app.composing {
+                    doc.send(Message::CompositionCancel);
+                }
             }
             Ime::Preedit(text, _) => {
+                let editing_doc = self.state.mode != Mode::Reading
+                    && self.state.focus_field == FocusField::Doc
+                    && self.state.dialog.is_none();
+                if editing_doc && !text.is_empty() {
+                    let doc = self.state.doc_mut();
+                    if !doc.source_active && !doc.app.composing {
+                        doc.send(Message::CompositionStart);
+                    }
+                }
                 self.state.preedit = text;
             }
             Ime::Commit(text) => {
                 self.state.preedit.clear();
+                self.desired_x = None;
                 if self.state.dialog.is_some() {
                     return;
                 }
@@ -4203,7 +6438,17 @@ impl WindowApp {
                     self.state.match_cursor = 0;
                 } else if self.state.mode != Mode::Reading {
                     self.state.focus_field = FocusField::Doc;
-                    self.state.insert_at_selection(&text);
+                    let doc = self.state.doc_mut();
+                    if doc.source_active {
+                        doc.insert_text(&text);
+                    } else if doc.app.composing {
+                        doc.send(Message::CompositionCommit { text });
+                        doc.clamp();
+                    } else {
+                        doc.send(Message::InsertText { text });
+                        doc.clamp();
+                    }
+                    self.state.scroll_to_caret = true;
                 }
             }
         }
@@ -4217,18 +6462,49 @@ impl WindowApp {
                 MouseScrollDelta::PixelDelta(pos) => -pos.y as f32 / self.state.scale,
             };
             self.state.scroll_by(dy);
+        } else if p.0 < g.sidebar_w && p.1 >= g.body_top && p.1 <= g.body_bottom {
+            // 侧栏工作区文件列表滚动
+            let step = match delta {
+                MouseScrollDelta::LineDelta(_, y) => y,
+                MouseScrollDelta::PixelDelta(pos) => pos.y as f32 / 40.0,
+            };
+            let n = self.state.workspace_files.len();
+            if self.state.workspace.is_some() && n > 0 {
+                let cur = self.state.workspace_scroll as isize;
+                let dir = if step < 0.0 {
+                    1
+                } else if step > 0.0 {
+                    -1
+                } else {
+                    0
+                };
+                self.state.workspace_scroll = (cur + dir).clamp(0, (n - 1) as isize) as usize;
+            }
         }
     }
 }
 
-impl ApplicationHandler for WindowApp {
+impl ApplicationHandler<AppEvent> for WindowApp {
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: AppEvent) {
+        match event {
+            AppEvent::ToastExpired(token) => {
+                if token == self.state.toast_gen && !self.state.toast.is_empty() {
+                    self.state.toast.clear();
+                    self.state.toast_until = None;
+                    self.invalidate();
+                }
+            }
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
         }
+        let (win_w, win_h) = self.state.window_size;
         let mut attrs = Window::default_attributes()
             .with_title(APP_NAME)
-            .with_inner_size(LogicalSize::new(1200.0, 820.0))
+            .with_inner_size(LogicalSize::new(win_w, win_h))
             .with_min_inner_size(LogicalSize::new(760.0, 480.0))
             .with_decorations(false);
         // 无边框窗口在支持的平台启用系统窗口阴影：
@@ -4273,7 +6549,7 @@ impl ApplicationHandler for WindowApp {
             return;
         };
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => self.request_close(),
             WindowEvent::Resized(size) => {
                 let scale = window.scale_factor() as f32;
                 self.state.scale = scale;
@@ -4310,7 +6586,7 @@ impl ApplicationHandler for WindowApp {
                     if p.0 >= g.sidebar_w && p.1 >= g.body_top && p.1 <= g.body_bottom {
                         if let Some(src) = hit_doc(&self.state, p) {
                             let doc = self.state.doc_mut();
-                            doc.focus = src;
+                            doc.click_byte(src, true);
                             doc.clamp();
                         }
                     }
@@ -4350,6 +6626,28 @@ impl ApplicationHandler for WindowApp {
                 self.handle_wheel(delta, p);
                 self.invalidate();
             }
+            WindowEvent::Focused(false) => {
+                self.state.mouse_selecting = false;
+            }
+            WindowEvent::HoveredFile(_) => {
+                self.state.drag_hover = true;
+                self.invalidate();
+            }
+            WindowEvent::HoveredFileCancelled => {
+                self.state.drag_hover = false;
+                self.invalidate();
+            }
+            WindowEvent::DroppedFile(path) => {
+                self.state.drag_hover = false;
+                if path.is_dir() {
+                    self.state.open_folder(path);
+                } else if is_markdown(&path) {
+                    self.state.open_path(path);
+                } else {
+                    self.state.toast("只支持拖入 Markdown / 文本文件或文件夹");
+                }
+                self.invalidate();
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state == ElementState::Pressed {
                     self.handle_key(&event);
@@ -4368,16 +6666,41 @@ impl ApplicationHandler for WindowApp {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.tick();
+        let scrolling = self.drag_autoscroll();
         if self.should_exit {
+            let cfg = self.state.stored_config();
+            if cfg != self.saved_cfg {
+                let _ = persist::save_config(&cfg);
+            }
+            if self.state.recent != self.saved_recent {
+                let _ = persist::save_recent(&self.state.recent);
+            }
             event_loop.exit();
+            return;
         }
-        event_loop.set_control_flow(ControlFlow::Wait);
+        let mut wait = if scrolling {
+            Duration::from_millis(16)
+        } else {
+            Duration::from_millis(250)
+        };
+        // 有 Toast 在显示时把下一次唤醒卡到截止时间，保证 3 秒准时收起
+        if let Some(until) = self.state.toast_until {
+            let rem = until.saturating_duration_since(Instant::now());
+            if rem < wait {
+                wait = rem;
+            }
+        }
+        event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + wait));
     }
 }
 
 fn run_window(initial_file: Option<PathBuf>) -> Result<(), String> {
-    let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
+    let event_loop = EventLoop::<AppEvent>::with_user_event()
+        .build()
+        .map_err(|e| e.to_string())?;
     let mut app = WindowApp::new(initial_file);
+    app.state.event_proxy = Some(event_loop.create_proxy());
     event_loop.run_app(&mut app).map_err(|e| e.to_string())
 }
 
@@ -4386,28 +6709,39 @@ fn parse_size(s: &str) -> Option<(f32, f32)> {
     Some((a.parse().ok()?, b.parse().ok()?))
 }
 
-fn run_snapshot(scene_name: &str, size: (f32, f32), scale: f32, out: &str) -> Result<(), String> {
+fn run_snapshot(
+    scene_name: &str,
+    size: (f32, f32),
+    scale: f32,
+    out: &str,
+    file: Option<PathBuf>,
+) -> Result<(), String> {
     let mut gpu = create_headless_gpu();
     let mut state = State::new();
-    apply_scene(&mut state, scene_name);
+    match file {
+        Some(path) => state.open_path(path),
+        None => apply_scene(&mut state, scene_name),
+    }
     state.window_size = size;
     state.scale = scale;
     state.rebuild_layout(&mut gpu.font_system);
     if scene_name == "table" {
-        if let Some(y) = state
-            .layout
-            .as_ref()
-            .and_then(|l| l.outline.iter().find(|h| h.title.contains("表格")).map(|h| h.y))
-        {
+        if let Some(y) = state.layout.as_ref().and_then(|l| {
+            l.outline
+                .iter()
+                .find(|h| h.title.contains("表格"))
+                .map(|h| h.y)
+        }) {
             state.doc_mut().scroll_y = (y - 80.0).max(0.0);
         }
     }
     if scene_name == "code" {
-        if let Some(y) = state
-            .layout
-            .as_ref()
-            .and_then(|l| l.outline.iter().find(|h| h.title.contains("围栏代码块")).map(|h| h.y))
-        {
+        if let Some(y) = state.layout.as_ref().and_then(|l| {
+            l.outline
+                .iter()
+                .find(|h| h.title.contains("围栏代码块"))
+                .map(|h| h.y)
+        }) {
             state.doc_mut().scroll_y = (y - 80.0).max(0.0);
         }
     }
@@ -4446,14 +6780,51 @@ fn run_selftest() -> Result<(), String> {
             target.start, target.end
         ));
     }
-    // 2) 点击后该块成为 active 并展开
-    s.doc_mut().anchor = hit;
-    s.doc_mut().focus = hit;
+    // 1b) 字符级折叠：隐藏标记不进入显示文本，但停靠点表里保留标记内的停靠点
+    {
+        let mut st = State::new();
+        st.window_size = (900.0, 600.0);
+        st.docs[0] = Doc::from_text(1, None, "前 **粗体** 后".into(), Enc::Utf8);
+        st.rebuild_layout(&mut gpu.font_system);
+        let lay = st.layout.as_ref().ok_or("fold layout none")?;
+        let mut shown = String::new();
+        for t in &lay.texts {
+            if let Some(buf) = lay.buffers.get(t.buf) {
+                for run in buf.layout_runs() {
+                    shown.push_str(run.text);
+                }
+            }
+        }
+        if shown.contains('*') || !shown.contains("粗体") {
+            return Err(format!("folded view wrong: {shown:?}").into());
+        }
+        let l0 = st.docs[0]
+            .app
+            .layout
+            .layout(mdview_markdown::BlockId(0))
+            .ok_or("block layout none")?;
+        let stops = l0.stops();
+        let same_visual = stops
+            .windows(2)
+            .any(|w| w[0].visual == w[1].visual && w[0].byte != w[1].byte);
+        if !same_visual {
+            return Err("hidden marker stops missing".into());
+        }
+        // 回车按内核语义：列表续写标记
+        let mut st2 = State::new();
+        st2.docs[0] = Doc::from_text(1, None, "- 甲".into(), Enc::Utf8);
+        st2.docs[0].select_bytes(5, 5);
+        st2.enter_key();
+        if st2.docs[0].text != "- 甲\n- " {
+            return Err(format!("kernel list newline failed: {:?}", st2.docs[0].text).into());
+        }
+    }
+    // 2) 点击后光标吸附到停靠点，并能求出 caret 像素位置
+    s.mode = Mode::Wysiwyg;
+    s.doc_mut().select_bytes(hit, hit);
     s.rebuild_layout(&mut gpu.font_system);
-    let active_bi = active_block_at(&s.doc().text, hit).unwrap_or(0);
-    let active = s.layout.as_ref().and_then(|l| l.blocks.get(active_bi)).ok_or("no active block")?;
-    if !active.active {
-        return Err("active block not expanded".into());
+    if s.doc().focus != hit {
+        return Err(format!("click snap failed: hit={hit} focus={}", s.doc().focus).into());
     }
     if s.layout.as_ref().and_then(|l| l.caret_rect(hit)).is_none() {
         return Err("caret rect missing".into());
@@ -4480,12 +6851,503 @@ fn run_selftest() -> Result<(), String> {
         return Err("replace_all failed".into());
     }
     // 5) 源码模式布局
-    s.mode = Mode::Source;
+    s.set_mode(Mode::Source);
     s.rebuild_layout(&mut gpu.font_system);
     if s.layout.as_ref().map(|l| l.blocks.len()).unwrap_or(0) != 1 {
         return Err("source layout should have 1 block".into());
     }
-    println!("selftest ok: hit={hit} block={target_bi} find={} ", ranges.len());
+
+    // 6) 持久化、自动保存、崩溃备份、外部修改、未保存确认
+    let tmp = std::env::temp_dir().join(format!("mdview-selftest-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+    persist::set_config_dir(Some(tmp.join("cfg")));
+    let cfg = persist::StoredConfig {
+        theme: "dark".into(),
+        font: "serif".into(),
+        font_size: 16.0,
+        width: 860.0,
+        autosave: true,
+        tab_width: 4,
+        startup_view: "reading".into(),
+        workspace: Some("C:\\work\\docs".into()),
+        win_w: Some(1000.0),
+        win_h: Some(700.0),
+    };
+    persist::save_config(&cfg).map_err(|e| e.to_string())?;
+    if persist::load_config() != cfg {
+        return Err("config roundtrip failed".into());
+    }
+    persist::save_recent(&[PathBuf::from("C:\\a\\1.md"), PathBuf::from("C:\\b\\2.md")])
+        .map_err(|e| e.to_string())?;
+    if persist::load_recent().len() != 2 {
+        return Err("recent roundtrip failed".into());
+    }
+    // 崩溃备份往返
+    let bf = persist::write_backup(
+        Some(Path::new("C:\\a\\1.md")),
+        "gb18030",
+        "# 标题\n\n正文",
+        7,
+    )
+    .map_err(|e| e.to_string())?;
+    let backs = persist::list_backups();
+    if backs.len() != 1
+        || backs[0].text != "# 标题\n\n正文"
+        || backs[0].enc != "gb18030"
+        || backs[0].path.as_deref() != Some(Path::new("C:\\a\\1.md"))
+    {
+        return Err("backup roundtrip failed".into());
+    }
+    persist::remove_backup_file(&bf);
+    if !persist::list_backups().is_empty() {
+        return Err("backup remove failed".into());
+    }
+    // 外部修改检测：变了只提示一次，不自动重载
+    let doc_path = tmp.join("ext.md");
+    std::fs::write(&doc_path, "hello").map_err(|e| e.to_string())?;
+    let mut st = State::new();
+    let id = st.alloc_id();
+    st.docs[0] = Doc::from_text(id, Some(doc_path.clone()), "hello".into(), Enc::Utf8);
+    if st.check_external() {
+        return Err("external false positive".into());
+    }
+    std::fs::write(&doc_path, "hello world").map_err(|e| e.to_string())?;
+    if !st.check_external() || !st.docs[0].external_changed {
+        return Err("external change not detected".into());
+    }
+    if st.check_external() {
+        return Err("external change should notify only once".into());
+    }
+    // 自动保存：脏文档写回原文件后不再脏
+    let auto_path = tmp.join("auto.md");
+    std::fs::write(&auto_path, "old").map_err(|e| e.to_string())?;
+    let mut st = State::new();
+    let id = st.alloc_id();
+    let mut d = Doc::from_text(id, Some(auto_path.clone()), "old".into(), Enc::Utf8);
+    let len = d.app.document.len_chars();
+    d.send(Message::Edit {
+        span: 0..len,
+        insert: "new".into(),
+    });
+    st.docs[0] = d;
+    st.prefs.autosave = true;
+    st.auto_save_and_backup();
+    if st.docs[0].dirty()
+        || std::fs::read_to_string(&auto_path).map_err(|e| e.to_string())? != "new"
+    {
+        return Err("autosave failed".into());
+    }
+    // 未命名脏文档进入崩溃备份，并能恢复成脏文档
+    let mut st = State::new();
+    st.docs[0].insert_text("未保存草稿");
+    st.auto_save_and_backup();
+    if !persist::list_backups()
+        .iter()
+        .any(|b| b.text == "未保存草稿" && b.path.is_none())
+    {
+        return Err("untitled backup missing".into());
+    }
+    st.docs = vec![Doc::untitled(99)];
+    st.active = 0;
+    st.pending_recovery = persist::list_backups();
+    st.apply_recovery();
+    if st.docs.len() != 1
+        || st.docs[0].text != "未保存草稿"
+        || !st.docs[0].dirty()
+        || !persist::list_backups().is_empty()
+    {
+        return Err("recovery failed".into());
+    }
+    // 脏标签关闭先弹确认；确认放弃后真正关闭
+    let mut st = State::new();
+    st.docs[0].insert_text("dirty");
+    st.request_close_doc(0);
+    if st.confirm.is_none() {
+        return Err("dirty tab close should ask".into());
+    }
+    st.close_doc_now(0);
+    if st.docs.len() != 1 || !st.docs[0].pristine() {
+        return Err("close dirty tab failed".into());
+    }
+    // 重新加载脏文档先确认，确认后以磁盘内容替换
+    let rel_path = tmp.join("reload.md");
+    std::fs::write(&rel_path, "disk").map_err(|e| e.to_string())?;
+    let mut st = State::new();
+    let id = st.alloc_id();
+    let mut d = Doc::from_text(id, Some(rel_path.clone()), "disk".into(), Enc::Utf8);
+    let len = d.app.document.len_chars();
+    d.send(Message::Edit {
+        span: 0..len,
+        insert: "edited".into(),
+    });
+    st.docs[0] = d;
+    st.reload_active();
+    if st.confirm.is_none() {
+        return Err("reload dirty should ask".into());
+    }
+    st.reload_now();
+    if st.docs[0].text != "disk" || st.docs[0].dirty() {
+        return Err("reload failed".into());
+    }
+    // CRLF 文档打开转 LF、写回仍保留 CRLF
+    let crlf_path = tmp.join("crlf.md");
+    std::fs::write(&crlf_path, "# 标题\r\n\r\n正文\r\n").map_err(|e| e.to_string())?;
+    let (t, enc, crlf) = read_file(&crlf_path).map_err(|e| e.to_string())?;
+    if !crlf || t.contains('\r') {
+        return Err("crlf read failed".into());
+    }
+    write_file(&crlf_path, "甲\n乙\n", enc, crlf).map_err(|e| e.to_string())?;
+    let raw = std::fs::read_to_string(&crlf_path).map_err(|e| e.to_string())?;
+    if raw != "甲\r\n乙\r\n" {
+        return Err("crlf write failed".into());
+    }
+    // 导出 HTML：Markdown 转 HTML + 相对路径图片内联成 data URL
+    std::fs::write(tmp.join("pic.png"), [0x89u8, 0x50, 0x4e, 0x47]).map_err(|e| e.to_string())?;
+    let html = render_markdown_html("# 标题\n\n**粗体**\n\n![图](pic.png)\n", Some(&tmp), "测试");
+    if !html.contains("<h1>标题</h1>")
+        || !html.contains("<strong>粗体</strong>")
+        || !html.contains("data:image/png;base64,")
+    {
+        return Err("export html failed".into());
+    }
+    // 7) 编辑语义：智能回车 / 整对删标记 / 段末接段 / Tab 缩进 / 行内格式 toggle
+    {
+        let (t, c) = edit::enter_edit("- 甲", 5);
+        if t != "- 甲\n- " || c != t.len() {
+            return Err("list enter failed".into());
+        }
+        let (t, _) = edit::enter_edit("1. 甲", 6);
+        if !t.starts_with("1. 甲\n2. ") {
+            return Err("ordered list enter failed".into());
+        }
+        let (t, c) = edit::enter_edit("- 甲\n- ", 8);
+        if t != "- 甲\n" || c != 6 {
+            return Err("empty list exit failed".into());
+        }
+        let (t, _) = edit::enter_edit("> 引", 5);
+        if !t.starts_with("> 引\n> ") {
+            return Err("quote enter failed".into());
+        }
+        let (t, c) = edit::enter_edit("> ", 2);
+        if !t.is_empty() || c != 0 {
+            return Err("empty quote exit failed".into());
+        }
+        let (t, c) = edit::enter_edit("甲", 3);
+        if t != "甲\n\n" || c != 5 {
+            return Err("paragraph enter failed".into());
+        }
+        let tbl = "| a | b |\n| --- | --- |\n| 1 | 2 |";
+        let (t, _) = edit::enter_edit(tbl, 3);
+        if !t.contains("| --- | --- |\n|  |  |\n| 1 | 2 |") {
+            return Err("table enter failed".into());
+        }
+        // 整对删标记
+        let (t, c) = edit::smart_backspace("**粗体**", 2).ok_or("backspace marker none")?;
+        if t != "粗体" || c != 0 {
+            return Err("backspace strong failed".into());
+        }
+        let (t, c) = edit::smart_backspace("**粗体**", 1).ok_or("backspace open none")?;
+        if t != "粗体" || c != 0 {
+            return Err("backspace open marker failed".into());
+        }
+        let (t, c) = edit::smart_backspace("**粗体**", 9).ok_or("backspace close none")?;
+        if t != "粗体" || c != 6 {
+            return Err("backspace close marker failed".into());
+        }
+        let (t, c) = edit::smart_backspace("**粗**", 5).ok_or("backspace collapse none")?;
+        if !t.is_empty() || c != 0 {
+            return Err("backspace collapse failed".into());
+        }
+        if edit::smart_backspace("abc", 2).is_some() {
+            return Err("plain backspace should be default".into());
+        }
+        // Delete 落在标记里 + 段末接段
+        let (t, c) = edit::smart_delete_forward("**x**", 0).ok_or("delete marker none")?;
+        if t != "x" || c != 0 {
+            return Err("delete marker failed".into());
+        }
+        let (t, c) = edit::smart_delete_forward("甲\n\n乙", 3).ok_or("merge none")?;
+        if t != "甲乙" || c != 3 {
+            return Err("merge paragraph failed".into());
+        }
+        if edit::smart_delete_forward("甲\n\n```\nx\n```", 3).is_some() {
+            return Err("merge into code should be rejected".into());
+        }
+        // 行级缩进 / 反缩进
+        let (t, s, e) = edit::indent_lines("- 甲\n- 乙\n", 0, 11, false, 2);
+        if t != "  - 甲\n  - 乙\n" || s != 2 || e != 15 {
+            return Err("indent selection failed".into());
+        }
+        let (t, s, e) = edit::indent_lines("  - 甲\n  - 乙\n", 2, 15, true, 2);
+        if t != "- 甲\n- 乙\n" || s != 0 || e != 11 {
+            return Err("unindent selection failed".into());
+        }
+        let (t, _, _) = edit::indent_lines("| a |\n| b |", 0, 11, false, 2);
+        if t != "| a |\n| b |" {
+            return Err("table indent should be skipped".into());
+        }
+        // 偏好里的 Tab 宽度作用于普通段落插入
+        let mut st = State::new();
+        st.prefs.tab_width = 4;
+        st.docs[0] = Doc::from_text(1, None, "ab".into(), Enc::Utf8);
+        st.docs[0].select_bytes(2, 2);
+        st.tab_key(false);
+        if st.docs[0].text != "ab    " || st.docs[0].focus != 6 {
+            return Err(format!(
+                "tab width pref failed: text={:?} focus={}",
+                st.docs[0].text, st.docs[0].focus
+            )
+            .into());
+        }
+        // 停靠点表：粗体块里左右移动按停靠点跨过隐藏标记
+        let mut st = State::new();
+        st.docs[0] = Doc::from_text(1, None, "x **粗体** y".into(), Enc::Utf8);
+        st.docs[0].select_bytes(0, 0);
+        let before = st.docs[0].focus;
+        for _ in 0..3 {
+            st.docs[0].send(Message::MoveCaret {
+                delta: 1,
+                extend: false,
+            });
+        }
+        if st.docs[0].focus <= before {
+            return Err("stop-table move failed".into());
+        }
+        // 标记扫描与包裹判定
+        let spans = edit::marker_spans("**粗** 与 *斜* 和 `代码` 及 ~~删~~");
+        let kinds: Vec<_> = spans.iter().map(|s| s.kind).collect();
+        if kinds
+            != vec![
+                edit::MarkerKind::Strong,
+                edit::MarkerKind::Em,
+                edit::MarkerKind::Code,
+                edit::MarkerKind::Strike,
+            ]
+        {
+            return Err("marker scan failed".into());
+        }
+        if !edit::is_wrapped("**", "**", "**", "**") || edit::is_wrapped("**", "**", "*", "*") {
+            return Err("wrap detection failed".into());
+        }
+        // 行内格式（走停靠点内核）：包选區 / 一次撤销 / 嵌套样式拒绝 / 无选区占位
+        let mut st = State::new();
+        st.docs[0] = Doc::from_text(1, None, "*斜*".into(), Enc::Utf8);
+        st.docs[0].select_bytes(2, 2);
+        st.toggle_inline(edit::MarkerKind::Strong);
+        if st.docs[0].text != "*斜*" {
+            return Err("inline should reject nested style".into());
+        }
+        let mut st = State::new();
+        st.docs[0] = Doc::from_text(1, None, "abc".into(), Enc::Utf8);
+        st.docs[0].select_bytes(0, 3);
+        st.toggle_inline(edit::MarkerKind::Strong);
+        if st.docs[0].text != "**abc**" {
+            return Err(format!("wrap selection inline failed: {}", st.docs[0].text).into());
+        }
+        st.docs[0].undo();
+        if st.docs[0].text != "abc" {
+            return Err("inline undo failed".into());
+        }
+        let mut st = State::new();
+        st.docs[0] = Doc::from_text(1, None, String::new(), Enc::Utf8);
+        st.toggle_inline(edit::MarkerKind::Em);
+        if !st.docs[0].text.starts_with('*') || !st.docs[0].has_selection() {
+            return Err(format!("placeholder inline failed: {}", st.docs[0].text).into());
+        }
+        // 链接识别：点击链接文字命中 URL，图片返回 is_image
+        let ht = "看 [示例](https://example.com/a) 与 ![图](pic.png)";
+        let link_pos = ht.find("示例").unwrap() + 1;
+        match doc::link_at(ht, link_pos) {
+            Some(l) if l.url == "https://example.com/a" && !l.is_image => {}
+            _ => return Err("link_at link failed".into()),
+        }
+        let img_pos = ht.find("图").unwrap();
+        match doc::link_at(ht, img_pos) {
+            Some(l) if l.url == "pic.png" && l.is_image => {}
+            _ => return Err("link_at image failed".into()),
+        }
+        if !open_url("javascript:alert(1)") {
+            // 白名单以外必须拒绝；返回 false 即拒绝
+        } else {
+            return Err("non-whitelisted url should be rejected".into());
+        }
+        // 正则替换支持 $1 捕获组
+        let mut st = State::new();
+        st.docs[0] = Doc::from_text(1, None, "foo bar foo".into(), Enc::Utf8);
+        st.find.text = r"(f\w+)".into();
+        st.regex_mode = true;
+        st.replace.text = "[$1]".into();
+        st.replace_all();
+        if st.docs[0].text != "[foo] bar [foo]" {
+            return Err(format!("regex capture replace failed: {}", st.docs[0].text).into());
+        }
+        // Toast：3 秒后自动收起
+        {
+            let mut st = State::new();
+            st.toast("提示");
+            let remaining = st
+                .toast_until
+                .map(|t| t.saturating_duration_since(Instant::now()))
+                .unwrap_or_default();
+            if remaining > Duration::from_secs(3) || remaining < Duration::from_millis(2500) {
+                return Err("toast duration should be about 3s".into());
+            }
+            if st.expire_toast(Instant::now() + Duration::from_millis(2900)) || st.toast.is_empty()
+            {
+                return Err("toast expired too early".into());
+            }
+            if !st.expire_toast(Instant::now() + Duration::from_millis(3100))
+                || !st.toast.is_empty()
+            {
+                return Err("toast did not expire after 3s".into());
+            }
+        }
+        // 表格：单元格上下文 / Tab 跨格 / 增删行列 / 按列排序
+        let tbl = "| 名 | 数 |\n| --- | ---: |\n| b | 10 |\n| a | 2 |";
+        let ctx = edit::table_ctx(tbl, tbl.find('b').unwrap()).ok_or("table ctx none")?;
+        if ctx.row_line != 2 || ctx.col != 0 || ctx.cols != 2 {
+            return Err(format!(
+                "table ctx failed: row={} col={} cols={}",
+                ctx.row_line, ctx.col, ctx.cols
+            )
+            .into());
+        }
+        let (s, e) =
+            edit::table_tab(tbl, tbl.find('名').unwrap() + 1, false).ok_or("table tab none")?;
+        if &tbl[s..e] != "数" {
+            return Err(format!("table tab failed: {:?}", &tbl[s..e]).into());
+        }
+        let (sorted, _) =
+            edit::table_sort(tbl, tbl.find("10").unwrap(), true).ok_or("table sort none")?;
+        if sorted != "| 名 | 数 |\n| --- | ---: |\n| a | 2 |\n| b | 10 |" {
+            return Err(format!("table sort failed: {sorted}").into());
+        }
+        let (added, _) =
+            edit::table_insert_row(tbl, tbl.find('a').unwrap()).ok_or("table add row none")?;
+        if added.lines().count() != 5 || !added.contains("|  |  |") {
+            return Err("table insert row failed".into());
+        }
+        if edit::table_delete_row(tbl, tbl.find('名').unwrap()).is_some() {
+            return Err("table delete header row should be rejected".into());
+        }
+        let (deleted, _) =
+            edit::table_delete_col(tbl, tbl.find('名').unwrap()).ok_or("table del col none")?;
+        if deleted != "| 数 |\n| ---: |\n| 10 |\n| 2 |" {
+            return Err(format!("table delete col failed: {deleted}").into());
+        }
+        let (added_col, _) =
+            edit::table_insert_col(tbl, tbl.find('名').unwrap()).ok_or("table add col none")?;
+        if !added_col
+            .lines()
+            .nth(1)
+            .unwrap_or("")
+            .contains("| --- | --- | ---: |")
+        {
+            return Err(format!("table insert col failed: {added_col}").into());
+        }
+        // 代码块着色：关键字 / 字符串 / 注释 / 数字分色，未知语言不着色
+        let pal = Palette::new(false);
+        let toks = doc::highlight_code("fn main() { let x = \"s\"; // c\n 1 }", "rust", &pal);
+        if toks.len() < 4 || !toks.iter().any(|(r, _)| r.end - r.start == 2) {
+            return Err("code highlight failed".into());
+        }
+        if !doc::highlight_code("plain text", "unknown-lang", &pal).is_empty() {
+            return Err("unknown lang should not highlight".into());
+        }
+        // 独立成段的图片：布局占位 + GPU 纹理绘制（离屏渲染后采样像素应为红色）
+        let img_path = tmp.join("red.png");
+        image::RgbaImage::from_pixel(8, 4, image::Rgba([255, 0, 0, 255]))
+            .save(&img_path)
+            .map_err(|e| e.to_string())?;
+        let mut s_img = State::new();
+        s_img.window_size = (800.0, 600.0);
+        let id = s_img.alloc_id();
+        let d = Doc::from_text(
+            id,
+            Some(tmp.join("imgdoc.md")),
+            "# 图片\n\n![红图](red.png)\n".into(),
+            Enc::Utf8,
+        );
+        s_img.docs[0] = d;
+        s_img.rebuild_layout(&mut gpu.font_system);
+        let (placed, images_len) = match s_img.layout.as_ref() {
+            Some(l) => (l.images.first().cloned(), l.images.len()),
+            None => (None, 0),
+        };
+        let placed = placed.ok_or("image layout none")?;
+        if images_len != 1 {
+            return Err(format!("image layout count {images_len}").into());
+        }
+        if (placed.w - 8.0).abs() > 0.01 || (placed.h - 4.0).abs() > 0.01 {
+            return Err(format!("image size {}x{}", placed.w, placed.h).into());
+        }
+        let (scene, _hits) = paint_scene(&s_img, &mut gpu.font_system);
+        if scene.layers[LAYER_BASE].images.len() != 1 {
+            return Err("scene image missing".into());
+        }
+        let px = render_offscreen(&mut gpu, &scene);
+        let g2 = s_img.geom();
+        let sx = (g2.doc_x + placed.x + 3.0).round() as usize;
+        let sy = (g2.doc_top - s_img.doc().scroll_y + placed.y + 2.0).round() as usize;
+        let w_px = (s_img.window_size.0 * s_img.scale).round() as usize;
+        let idx = (sy * w_px + sx) * 4;
+        if idx + 3 >= px.len() || px[idx] < 200 || px[idx + 1] > 60 || px[idx + 2] > 60 {
+            return Err(format!("image pixel color wrong: {:?}", px.get(idx..idx + 4)).into());
+        }
+        // 只有一段图片的文档：图片块仍是图片（不因光标在块内而展开成源码）
+        let mut s_only = State::new();
+        s_only.window_size = (800.0, 600.0);
+        let only_id = s_only.alloc_id();
+        s_only.docs[0] = Doc::from_text(
+            only_id,
+            Some(tmp.join("imgonly.md")),
+            "![红图](red.png)".into(),
+            Enc::Utf8,
+        );
+        s_only.rebuild_layout(&mut gpu.font_system);
+        if s_only.layout.as_ref().map(|l| l.images.len()).unwrap_or(0) != 1 {
+            return Err("image-only block should still render".into());
+        }
+        // 图片块按原子删除；在图片块里打字不会写进隐藏源码
+        let (next, c) =
+            edit::delete_image_block("![红图](red.png)", 2).ok_or("delete image none")?;
+        if !next.is_empty() || c != 0 {
+            return Err("delete image block failed".into());
+        }
+        // 图片原子在停靠点表里是一个不可进入的停靠点
+        let img_atom = Doc::from_text(
+            1,
+            Some(tmp.join("imgonly.md")),
+            "![红图](red.png)".into(),
+            Enc::Utf8,
+        );
+        if img_atom.app.layout.stops() < 2 {
+            return Err("image atom stops missing".into());
+        }
+        // 视觉行首尾（软换行的长段落里 Home/End 不再跳到整段两端）
+        let mut s2 = State::new();
+        s2.window_size = (800.0, 600.0);
+        s2.prefs.width = 380.0;
+        s2.docs[0] = Doc::from_text(1, None, "甲".repeat(120), Enc::Utf8);
+        s2.docs[0].select_bytes(120, 120);
+        s2.rebuild_layout(&mut gpu.font_system);
+        match (s2.visual_line_edge(false), s2.visual_line_edge(true)) {
+            (Some(ls), Some(le)) => {
+                if !(ls > 0 && ls < 120 && le >= 120 && le < s2.docs[0].text.len()) {
+                    return Err(format!("visual line edge failed: {ls}..{le}").into());
+                }
+            }
+            _ => return Err("visual line edge missing".into()),
+        }
+    }
+    persist::set_config_dir(None);
+    let _ = std::fs::remove_dir_all(&tmp);
+
+    println!(
+        "selftest ok: hit={hit} block={target_bi} find={} ",
+        ranges.len()
+    );
     Ok(())
 }
 
@@ -4547,7 +7409,7 @@ fn main() {
         return;
     }
     if let Some(out) = snap {
-        if let Err(e) = run_snapshot(&scene, size, scale, &out) {
+        if let Err(e) = run_snapshot(&scene, size, scale, &out, file.clone()) {
             eprintln!("snapshot failed: {e}");
             std::process::exit(1);
         }

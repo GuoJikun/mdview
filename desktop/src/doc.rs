@@ -8,8 +8,9 @@
 use glyphon::{
     Attrs, Buffer, Color as GColor, Family, FontSystem, Metrics, Shaping, Style, Weight, Wrap,
 };
-use pulldown_cmark::{Event, Options, Parser, Tag};
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 
 use crate::theme::Palette;
 
@@ -38,8 +39,8 @@ pub struct Block {
 #[derive(Clone)]
 struct SourceLine {
     start: usize,
-    end: usize,          // 不含换行
-    end_nl: usize,       // 含换行
+    end: usize,    // 不含换行
+    end_nl: usize, // 含换行
 }
 
 fn source_lines(src: &str) -> Vec<SourceLine> {
@@ -160,7 +161,9 @@ fn list_marker(line: &str) -> Option<(usize, usize)> {
             while k < t.len() && matches!(t.as_bytes()[k], b' ' | b'\t') {
                 k += 1;
             }
-            if k > digits + 1 || (digits + 1 < t.len() && matches!(t.as_bytes()[digits + 1], b' ' | b'\t')) {
+            if k > digits + 1
+                || (digits + 1 < t.len() && matches!(t.as_bytes()[digits + 1], b' ' | b'\t'))
+            {
                 return Some((indent, indent + digits + 1));
             }
         }
@@ -244,7 +247,9 @@ pub fn parse_blocks(src: &str) -> Vec<Block> {
             while j < lines.len() {
                 let t2 = line_text(src, &lines[j]).trim_start();
                 if t2.bytes().take_while(|b| *b == fence_byte).count() >= fence_len
-                    && t2.chars().all(|c| c == fence_byte as char || c == ' ' || c == '\t')
+                    && t2
+                        .chars()
+                        .all(|c| c == fence_byte as char || c == ' ' || c == '\t')
                 {
                     content_end = lines[j].start;
                     j += 1;
@@ -384,7 +389,10 @@ pub fn parse_blocks(src: &str) -> Vec<Block> {
             {
                 break;
             }
-            if lt.contains('|') && j + 1 < lines.len() && is_table_sep_line(line_text(src, &lines[j + 1])) {
+            if lt.contains('|')
+                && j + 1 < lines.len()
+                && is_table_sep_line(line_text(src, &lines[j + 1]))
+            {
                 break;
             }
             end = l.end;
@@ -492,11 +500,56 @@ impl InlineText {
     }
 
     pub fn push_newline(&mut self, src_pos: usize) {
-        self.push_seg("\n", src_pos, src_pos + 1, InlineStyle {
-            muted: true,
-            ..Default::default()
-        });
+        self.push_seg(
+            "\n",
+            src_pos,
+            src_pos + 1,
+            InlineStyle {
+                muted: true,
+                ..Default::default()
+            },
+        );
     }
+}
+
+#[derive(Clone, Debug)]
+pub struct LinkHit {
+    pub url: String,
+    pub is_image: bool,
+    /// 整段 `[label](url)`（或 `![alt](src)`）的源码区间
+    pub range: Range<usize>,
+}
+
+/// 在源码里找包含 byte 位置的行内链接 / 图片（只解析光标所在块）。
+pub fn link_at(src: &str, byte: usize) -> Option<LinkHit> {
+    let blocks = parse_blocks(src);
+    let block = blocks.iter().find(|b| byte >= b.start && byte <= b.end)?;
+    let cs = block.content_start.min(src.len());
+    let ce = block.content_end.min(src.len());
+    if byte < cs || byte > ce || ce <= cs {
+        return None;
+    }
+    let content = &src[cs..ce];
+    let synthetic = format!("x{content}");
+    let local = byte - cs + 1;
+    let parser = Parser::new_ext(&synthetic, Options::empty()).into_offset_iter();
+    for (event, range) in parser {
+        let (url, is_image) = match &event {
+            Event::Start(Tag::Link { dest_url, .. }) => (dest_url.to_string(), false),
+            Event::Start(Tag::Image { dest_url, .. }) => (dest_url.to_string(), true),
+            _ => continue,
+        };
+        if local >= range.start && local <= range.end {
+            let s = range.start.saturating_sub(1).min(content.len());
+            let e = range.end.saturating_sub(1).min(content.len());
+            return Some(LinkHit {
+                url,
+                is_image,
+                range: cs + s..cs + e,
+            });
+        }
+    }
+    None
 }
 
 pub fn render_inline(content: &str, base_src: usize) -> InlineText {
@@ -626,12 +679,553 @@ fn attrs_for(base: &BaseStyle, st: InlineStyle, pal: &Palette) -> Attrs<'static>
         a = a.family(Family::Monospace);
     }
     if st.strike {
-        a = a.strikethrough().strikethrough_color(crate::theme::gc(pal.muted));
+        a = a
+            .strikethrough()
+            .strikethrough_color(crate::theme::gc(pal.muted));
     }
     a
 }
 
-pub fn make_buffer(
+/// 代码块着色用：按颜色区间把文本切成多段富文本（复用与 make_buffer 相同的排版路径）。
+fn make_buffer_code(
+    fs: &mut FontSystem,
+    display: &str,
+    colors: &[(Range<usize>, crate::theme::Rgba)],
+    base: BaseStyle,
+    width: f32,
+    pal: &Palette,
+) -> Buffer {
+    let metrics = Metrics::new(base.size, base.line_height);
+    let mut buf = Buffer::new(fs, metrics);
+    let default_attrs = attrs_for(&base, InlineStyle::default(), pal);
+    if display.is_empty() || colors.is_empty() {
+        buf.set_text(display, &default_attrs, Shaping::Advanced, None);
+    } else {
+        let mut bounds = vec![0usize, display.len()];
+        for (r, _) in colors {
+            if r.start <= display.len() && display.is_char_boundary(r.start) {
+                bounds.push(r.start);
+            }
+            if r.end <= display.len() && display.is_char_boundary(r.end) {
+                bounds.push(r.end);
+            }
+        }
+        bounds.sort_unstable();
+        bounds.dedup();
+        let mut owned: Vec<(String, Attrs<'static>)> = Vec::new();
+        for w in bounds.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            if a >= b {
+                continue;
+            }
+            let mut attrs = attrs_for(&base, InlineStyle::default(), pal);
+            if let Some((_, c)) = colors.iter().find(|(r, _)| r.start <= a && b <= r.end) {
+                attrs = attrs.color(crate::theme::gc(*c));
+            }
+            owned.push((display[a..b].to_string(), attrs));
+        }
+        let iter = owned.iter().map(|(s, a)| (s.as_str(), a.clone()));
+        buf.set_rich_text(iter, &default_attrs, Shaping::Advanced, None);
+    }
+    buf.set_wrap(Wrap::WordOrGlyph);
+    buf.set_size(Some(width.max(24.0)), None);
+    buf.shape_until_scroll(fs, false);
+    buf
+}
+
+struct CodeSpec {
+    line_comments: &'static [&'static str],
+    block_comment: Option<(&'static str, &'static str)>,
+    quotes: &'static [char],
+    triple_quotes: bool,
+    keywords: &'static [&'static str],
+    case_insensitive: bool,
+}
+
+const KW_RUST: &[&str] = &[
+    "fn", "let", "mut", "pub", "use", "mod", "struct", "enum", "impl", "trait", "for", "in", "if",
+    "else", "match", "while", "loop", "return", "break", "continue", "const", "static", "ref",
+    "move", "async", "await", "dyn", "where", "type", "unsafe", "extern", "crate", "self", "Self",
+    "super", "as", "true", "false",
+];
+const KW_JS: &[&str] = &[
+    "function",
+    "const",
+    "let",
+    "var",
+    "if",
+    "else",
+    "for",
+    "while",
+    "do",
+    "return",
+    "class",
+    "extends",
+    "new",
+    "this",
+    "import",
+    "export",
+    "from",
+    "default",
+    "async",
+    "await",
+    "try",
+    "catch",
+    "finally",
+    "throw",
+    "switch",
+    "case",
+    "break",
+    "continue",
+    "typeof",
+    "instanceof",
+    "null",
+    "undefined",
+    "true",
+    "false",
+    "interface",
+    "type",
+    "public",
+    "private",
+    "protected",
+    "readonly",
+    "enum",
+    "implements",
+];
+const KW_PY: &[&str] = &[
+    "def", "class", "return", "if", "elif", "else", "for", "while", "in", "not", "and", "or",
+    "import", "from", "as", "with", "try", "except", "finally", "raise", "pass", "break",
+    "continue", "lambda", "yield", "global", "nonlocal", "True", "False", "None", "async", "await",
+    "is", "del", "assert",
+];
+const KW_GO: &[&str] = &[
+    "package",
+    "import",
+    "func",
+    "var",
+    "const",
+    "type",
+    "struct",
+    "interface",
+    "if",
+    "else",
+    "for",
+    "range",
+    "return",
+    "switch",
+    "case",
+    "default",
+    "break",
+    "continue",
+    "go",
+    "defer",
+    "chan",
+    "map",
+    "select",
+    "nil",
+    "true",
+    "false",
+];
+const KW_CLIKE: &[&str] = &[
+    "int",
+    "char",
+    "void",
+    "long",
+    "short",
+    "float",
+    "double",
+    "signed",
+    "unsigned",
+    "struct",
+    "union",
+    "enum",
+    "typedef",
+    "const",
+    "static",
+    "extern",
+    "return",
+    "if",
+    "else",
+    "for",
+    "while",
+    "do",
+    "switch",
+    "case",
+    "default",
+    "break",
+    "continue",
+    "goto",
+    "sizeof",
+    "class",
+    "public",
+    "private",
+    "protected",
+    "namespace",
+    "using",
+    "template",
+    "typename",
+    "new",
+    "delete",
+    "this",
+    "true",
+    "false",
+    "nullptr",
+    "bool",
+    "string",
+    "auto",
+    "fun",
+    "val",
+    "when",
+    "is",
+    "in",
+    "package",
+    "import",
+    "interface",
+    "extends",
+    "implements",
+    "override",
+    "internal",
+    "data",
+    "object",
+    "suspend",
+    "guard",
+    "defer",
+    "nil",
+    "self",
+    "mutating",
+    "init",
+];
+const KW_SH: &[&str] = &[
+    "if", "then", "else", "elif", "fi", "for", "while", "do", "done", "case", "esac", "function",
+    "return", "export", "local", "echo", "exit", "in", "select", "until", "time",
+];
+const KW_SQL: &[&str] = &[
+    "select",
+    "from",
+    "where",
+    "insert",
+    "into",
+    "values",
+    "update",
+    "set",
+    "delete",
+    "create",
+    "table",
+    "drop",
+    "alter",
+    "join",
+    "left",
+    "right",
+    "inner",
+    "outer",
+    "on",
+    "and",
+    "or",
+    "not",
+    "null",
+    "as",
+    "order",
+    "by",
+    "group",
+    "having",
+    "limit",
+    "offset",
+    "distinct",
+    "union",
+    "primary",
+    "key",
+    "foreign",
+    "references",
+    "index",
+    "view",
+    "default",
+    "true",
+    "false",
+];
+const KW_JSON: &[&str] = &["true", "false", "null"];
+const KW_CFG: &[&str] = &["true", "false", "null", "yes", "no", "on", "off"];
+
+fn code_spec(lang: &str) -> Option<CodeSpec> {
+    let l = lang.to_ascii_lowercase();
+    let spec = match l.as_str() {
+        "rust" | "rs" => CodeSpec {
+            line_comments: &["//"],
+            block_comment: Some(("/*", "*/")),
+            quotes: &['"'],
+            triple_quotes: false,
+            keywords: KW_RUST,
+            case_insensitive: false,
+        },
+        "js" | "javascript" | "jsx" | "ts" | "typescript" | "tsx" | "mjs" | "cjs" | "mts"
+        | "cts" => CodeSpec {
+            line_comments: &["//"],
+            block_comment: Some(("/*", "*/")),
+            quotes: &['"', '\'', '`'],
+            triple_quotes: false,
+            keywords: KW_JS,
+            case_insensitive: false,
+        },
+        "python" | "py" | "pyi" => CodeSpec {
+            line_comments: &["#"],
+            block_comment: None,
+            quotes: &['"', '\''],
+            triple_quotes: true,
+            keywords: KW_PY,
+            case_insensitive: false,
+        },
+        "go" | "golang" => CodeSpec {
+            line_comments: &["//"],
+            block_comment: Some(("/*", "*/")),
+            quotes: &['"', '`'],
+            triple_quotes: false,
+            keywords: KW_GO,
+            case_insensitive: false,
+        },
+        "c" | "h" | "cpp" | "c++" | "cc" | "hpp" | "java" | "kt" | "kotlin" | "cs" | "csharp"
+        | "swift" | "dart" | "scala" | "groovy" | "zig" | "php" | "objc" | "m" | "mm" | "proto"
+        | "sol" | "solidity" => CodeSpec {
+            line_comments: &["//"],
+            block_comment: Some(("/*", "*/")),
+            quotes: &['"', '\''],
+            triple_quotes: false,
+            keywords: KW_CLIKE,
+            case_insensitive: false,
+        },
+        "sh" | "bash" | "zsh" | "shell" | "powershell" | "ps1" | "dockerfile" | "makefile"
+        | "mk" | "nginx" | "conf" => CodeSpec {
+            line_comments: &["#"],
+            block_comment: None,
+            quotes: &['"', '\''],
+            triple_quotes: false,
+            keywords: KW_SH,
+            case_insensitive: false,
+        },
+        "sql" => CodeSpec {
+            line_comments: &["--"],
+            block_comment: Some(("/*", "*/")),
+            quotes: &['\'', '"'],
+            triple_quotes: false,
+            keywords: KW_SQL,
+            case_insensitive: true,
+        },
+        "lua" => CodeSpec {
+            line_comments: &["--"],
+            block_comment: None,
+            quotes: &['"', '\''],
+            triple_quotes: false,
+            keywords: &[
+                "function", "local", "end", "if", "then", "else", "elseif", "for", "in", "do",
+                "while", "return", "nil", "true", "false", "and", "or", "not",
+            ],
+            case_insensitive: false,
+        },
+        "ruby" | "rb" | "elixir" | "ex" | "exs" | "r" | "perl" | "pl" => CodeSpec {
+            line_comments: &["#"],
+            block_comment: None,
+            quotes: &['"', '\''],
+            triple_quotes: false,
+            keywords: &[
+                "def", "end", "if", "else", "elsif", "unless", "while", "for", "in", "do",
+                "return", "class", "module", "require", "true", "false", "nil", "and", "or", "not",
+            ],
+            case_insensitive: false,
+        },
+        "json" | "json5" => CodeSpec {
+            line_comments: &[],
+            block_comment: None,
+            quotes: &['"'],
+            triple_quotes: false,
+            keywords: KW_JSON,
+            case_insensitive: false,
+        },
+        "yaml" | "yml" | "toml" | "ini" => CodeSpec {
+            line_comments: &["#"],
+            block_comment: None,
+            quotes: &['"', '\''],
+            triple_quotes: false,
+            keywords: KW_CFG,
+            case_insensitive: false,
+        },
+        "html" | "xml" | "svg" | "vue" => CodeSpec {
+            line_comments: &[],
+            block_comment: Some(("<!--", "-->")),
+            quotes: &['"', '\''],
+            triple_quotes: false,
+            keywords: &[],
+            case_insensitive: false,
+        },
+        "css" | "scss" | "sass" => CodeSpec {
+            line_comments: &[],
+            block_comment: Some(("/*", "*/")),
+            quotes: &['"', '\''],
+            triple_quotes: false,
+            keywords: &[],
+            case_insensitive: false,
+        },
+        _ => return None,
+    };
+    Some(spec)
+}
+
+fn push_span(
+    out: &mut Vec<(Range<usize>, crate::theme::Rgba)>,
+    a: usize,
+    b: usize,
+    c: crate::theme::Rgba,
+) {
+    if b > a {
+        out.push((a..b, c));
+    }
+}
+
+/// 轻量词法着色：关键字 / 字符串 / 注释 / 数字；未知语言返回空（按原文显示）。
+pub fn highlight_code(
+    code: &str,
+    lang: &str,
+    pal: &Palette,
+) -> Vec<(Range<usize>, crate::theme::Rgba)> {
+    let mut out = Vec::new();
+    let lower = lang.to_ascii_lowercase();
+    if matches!(lower.as_str(), "diff" | "patch") {
+        let mut off = 0usize;
+        for line in code.split_inclusive('\n') {
+            let t = line.trim_end_matches(['\r', '\n']);
+            let color = if t.starts_with("+++") || t.starts_with("---") {
+                Some(pal.syn_keyword)
+            } else if t.starts_with("@@") || t.starts_with("diff ") {
+                Some(pal.syn_comment)
+            } else if t.starts_with('+') {
+                Some(pal.syn_string)
+            } else if t.starts_with('-') {
+                Some(pal.syn_keyword)
+            } else {
+                None
+            };
+            if let Some(c) = color {
+                push_span(&mut out, off, off + t.len(), c);
+            }
+            off += line.len();
+        }
+        return out;
+    }
+    let Some(spec) = code_spec(&lower) else {
+        return out;
+    };
+    let bytes = code.as_bytes();
+    let mut i = 0usize;
+    while i < code.len() {
+        if let Some((open, close)) = spec.block_comment {
+            if code[i..].starts_with(open) {
+                let end = code[i + open.len()..]
+                    .find(close)
+                    .map(|p| i + open.len() + p + close.len())
+                    .unwrap_or(code.len());
+                push_span(&mut out, i, end, pal.syn_comment);
+                i = end;
+                continue;
+            }
+        }
+        let mut line_comment_hit = false;
+        for lc in spec.line_comments {
+            if code[i..].starts_with(lc) {
+                let end = code[i..].find('\n').map(|p| i + p).unwrap_or(code.len());
+                push_span(&mut out, i, end, pal.syn_comment);
+                i = end;
+                line_comment_hit = true;
+                break;
+            }
+        }
+        if line_comment_hit {
+            continue;
+        }
+        let ch = code[i..].chars().next().unwrap();
+        // 字符串
+        let triple = if spec.triple_quotes
+            && (code[i..].starts_with("\"\"\"") || code[i..].starts_with("'''"))
+        {
+            Some(if code[i..].starts_with("\"\"\"") {
+                "\"\"\""
+            } else {
+                "'''"
+            })
+        } else {
+            None
+        };
+        if triple.is_some() || spec.quotes.contains(&ch) {
+            let quote: &str = triple.unwrap_or(&code[i..i + ch.len_utf8()]);
+            let start = i;
+            let mut j = i + quote.len();
+            while j < code.len() {
+                if code[j..].starts_with('\\') {
+                    let mut k = j + 1;
+                    if let Some(c) = code[k..].chars().next() {
+                        k += c.len_utf8();
+                    }
+                    j = k;
+                    continue;
+                }
+                if code[j..].starts_with(quote) {
+                    j += quote.len();
+                    break;
+                }
+                if quote.len() == 1 && code[j..].starts_with('\n') {
+                    break;
+                }
+                j += code[j..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+            }
+            push_span(&mut out, start, j.min(code.len()), pal.syn_string);
+            i = j.min(code.len());
+            continue;
+        }
+        // 数字
+        if ch.is_ascii_digit() {
+            let start = i;
+            let mut j = i;
+            while j < code.len() {
+                let c = code[j..].chars().next().unwrap();
+                let exp_sign = (c == '+' || c == '-')
+                    && j > start
+                    && matches!(bytes.get(j - 1), Some(b'e' | b'E'));
+                if c.is_ascii_alphanumeric() || c == '_' || c == '.' || exp_sign {
+                    j += c.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            push_span(&mut out, start, j, pal.syn_number);
+            i = j;
+            continue;
+        }
+        // 标识符 / 关键字
+        if ch.is_alphabetic() || ch == '_' {
+            let start = i;
+            let mut j = i;
+            while j < code.len() {
+                let c = code[j..].chars().next().unwrap();
+                if c.is_alphanumeric() || c == '_' {
+                    j += c.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            let word = &code[start..j];
+            let kw = if spec.case_insensitive {
+                spec.keywords.iter().any(|k| k.eq_ignore_ascii_case(word))
+            } else {
+                spec.keywords.contains(&word)
+            };
+            if kw {
+                push_span(&mut out, start, j, pal.syn_keyword);
+            }
+            i = j;
+            continue;
+        }
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn make_buffer(
     fs: &mut FontSystem,
     display: &str,
     spans: &[(Range<usize>, InlineStyle)],
@@ -763,7 +1357,9 @@ pub struct LaidText {
 #[derive(Clone)]
 pub enum BlockDecor {
     None,
-    Code { lang: String },
+    Code {
+        lang: String,
+    },
     Quote,
     Hr,
     Table {
@@ -796,12 +1392,26 @@ pub struct Heading {
     pub y: f32,
 }
 
+/// 独立成段的图片：图片块在内容坐标里的位置与尺寸。
+#[derive(Clone, Debug)]
+pub struct PlacedImage {
+    pub path: PathBuf,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    /// 图片所在段落的源码区间（用于聚焦态描边与原子删除）
+    pub block_start: usize,
+    pub block_end: usize,
+}
+
 pub struct DocLayout {
     pub texts: Vec<LaidText>,
     pub blocks: Vec<LaidBlock>,
     pub buffers: Vec<Buffer>,
     pub total_height: f32,
     pub outline: Vec<Heading>,
+    pub images: Vec<PlacedImage>,
     pub empty: bool,
     pub content_width: f32,
 }
@@ -814,6 +1424,8 @@ pub struct LayoutConfig<'a> {
     pub active_block: Option<usize>,
     pub palette: &'a Palette,
     pub font_kind: FontKind,
+    /// 文档所在目录：用于解析相对路径图片（未保存文档为 None）。
+    pub base_dir: Option<&'a Path>,
 }
 
 impl DocLayout {
@@ -827,10 +1439,16 @@ impl DocLayout {
     }
 
     pub fn caret_rect(&self, src: usize) -> Option<[f32; 4]> {
+        // 图片块是原子，没有文本项：光标由聚焦描边表达，不画文本 caret
+        if self
+            .images
+            .iter()
+            .any(|img| src >= img.block_start && src <= img.block_end)
+        {
+            return None;
+        }
+        let mut best: Option<(usize, [f32; 4])> = None;
         for block in &self.blocks {
-            if !block.active || src < block.start || src > block.end {
-                continue;
-            }
             for ti in block.texts.clone() {
                 let Some(t) = self.texts.get(ti) else {
                     continue;
@@ -838,12 +1456,123 @@ impl DocLayout {
                 let Some(buf) = self.buffers.get(t.buf) else {
                     continue;
                 };
-                let disp = src.saturating_sub(block.start);
-                return caret_in_buffer(buf, t, disp);
+                let mut lo = usize::MAX;
+                let mut hi = 0usize;
+                for m in &t.map {
+                    lo = lo.min(m.src_start);
+                    hi = hi.max(m.src_end);
+                }
+                if lo == usize::MAX {
+                    // 空段落 / 空块：没有映射段，光标画在块首
+                    if src >= block.start
+                        && src <= block.end
+                        && best.as_ref().is_none_or(|(d, _)| *d > 0)
+                    {
+                        if let Some(rect) = caret_in_buffer(buf, t, 0) {
+                            best = Some((0, rect));
+                        }
+                    }
+                    continue;
+                }
+                let dist = if src < lo {
+                    lo - src
+                } else if src > hi {
+                    src - hi
+                } else {
+                    0
+                };
+                if best.as_ref().is_some_and(|(d, _)| *d <= dist) {
+                    continue;
+                }
+                if let Some(disp) = map_src_to_disp(&t.map, src) {
+                    if let Some(rect) = caret_in_buffer(buf, t, disp) {
+                        best = Some((dist, rect));
+                    }
+                }
+            }
+        }
+        best.map(|(_, r)| r)
+    }
+
+    /// 源码 byte 所在视觉行的行首（end=false）或行尾（end=true）对应的源码 byte。
+    pub fn visual_line_edge(&self, src: usize, end: bool) -> Option<usize> {
+        for block in &self.blocks {
+            for ti in block.texts.clone() {
+                let t = self.texts.get(ti)?;
+                let buf = self.buffers.get(t.buf)?;
+                let mut lo = usize::MAX;
+                let mut hi = 0usize;
+                for m in &t.map {
+                    lo = lo.min(m.src_start);
+                    hi = hi.max(m.src_end);
+                }
+                if lo == usize::MAX || src < lo || src > hi {
+                    continue;
+                }
+                let disp = map_src_to_disp(&t.map, src)?;
+                let mut chosen: Option<(usize, usize)> = None;
+                for run in buf.layout_runs() {
+                    let (ls, le) = run_line_range(t, &run);
+                    if disp >= ls && disp <= le {
+                        chosen = Some((ls, le));
+                        if disp < le {
+                            break;
+                        }
+                    }
+                }
+                let (ls, le) = chosen?;
+                let target = if end { le } else { ls };
+                return map_disp_to_src(&t.map, target);
             }
         }
         None
     }
+}
+
+/// 源码 byte → 显示 byte（反向映射；落在隐藏标记/间隙里时吸附到相邻片段边界）。
+pub fn map_src_to_disp(map: &[MapSeg], src: usize) -> Option<usize> {
+    if map.is_empty() {
+        return None;
+    }
+    for m in map {
+        if src >= m.src_start && src <= m.src_end {
+            let slen = m.src_end - m.src_start;
+            let dlen = m.disp_end - m.disp_start;
+            if slen == 0 {
+                return Some(m.disp_start);
+            }
+            let off = src - m.src_start;
+            if off == 0 {
+                return Some(m.disp_start);
+            }
+            if off >= slen {
+                return Some(m.disp_end);
+            }
+            if slen == dlen {
+                return Some(m.disp_start + off);
+            }
+            let frac = off as f32 / slen as f32;
+            return Some(m.disp_start + ((dlen as f32) * frac).floor() as usize);
+        }
+    }
+    let mut prev_end: Option<usize> = None;
+    for m in map {
+        if src < m.src_start {
+            return Some(prev_end.unwrap_or(m.disp_start));
+        }
+        prev_end = Some(m.disp_end);
+    }
+    prev_end.or_else(|| map.last().map(|m| m.disp_end))
+}
+
+/// cosmic-text 的一个 LayoutRun 是一条**视觉行**（软换行后的那一段），
+/// `run.glyphs` 的 start/end 是相对所在逻辑行的字节偏移，`t.line_starts[run.line_i]`
+/// 给出该逻辑行的起点。返回这条视觉行覆盖的显示 byte 区间（半开，不含行尾换行）。
+pub fn run_line_range(t: &LaidText, run: &glyphon::LayoutRun<'_>) -> (usize, usize) {
+    let base = t.line_starts.get(run.line_i).copied().unwrap_or(0);
+    let gs = run.glyphs.first().map(|g| g.start).unwrap_or(0);
+    let ge = run.glyphs.last().map(|g| g.end).unwrap_or(gs);
+    (base + gs, base + ge)
 }
 
 /// 在某个 LaidText 里根据显示 byte 偏移算光标矩形（相对内容坐标）
@@ -853,17 +1582,17 @@ pub fn caret_in_buffer(buf: &Buffer, t: &LaidText, disp: usize) -> Option<[f32; 
         return Some([t.x, t.y, 2.0, t.line_height]);
     }
     let mut last: Option<[f32; 4]> = None;
-    let mut prev_line: Option<usize> = None;
     for run in buf.layout_runs() {
-        let line_start = t.line_starts.get(run.line_i).copied().unwrap_or(0);
-        let line_end = line_start + run.text.len();
+        let base = t.line_starts.get(run.line_i).copied().unwrap_or(0);
+        let first = run.glyphs.first().map(|g| base + g.start).unwrap_or(base);
+        let last_end = run.glyphs.last().map(|g| base + g.end).unwrap_or(base);
         let center_y = t.y + run.line_top;
-        // 找这一行里的光标 x
-        if disp >= line_start && disp <= line_end.saturating_add(1) || prev_line != Some(run.line_i) && disp <= line_start {
+        let h = run.line_height.max(t.line_height * 0.8);
+        if disp >= first && disp <= last_end {
             let mut x = t.x;
             for g in run.glyphs {
-                let gs = line_start + g.start;
-                let ge = line_start + g.end;
+                let gs = base + g.start;
+                let ge = base + g.end;
                 if disp >= ge {
                     x = t.x + g.x + g.w;
                 } else if disp > gs {
@@ -875,42 +1604,28 @@ pub fn caret_in_buffer(buf: &Buffer, t: &LaidText, disp: usize) -> Option<[f32; 
                     break;
                 }
             }
-            let h = run.line_height.max(t.line_height * 0.8);
-            let rect = [x, center_y + (run.line_height - h) * 0.5, 2.0, h];
-            // 如果光标在这行范围之后，继续找下一行
-            if disp <= line_end || prev_line == Some(run.line_i) {
-                return Some(rect);
-            }
-            last = Some(rect);
+            return Some([x, center_y + (run.line_height - h) * 0.5, 2.0, h]);
         }
-        prev_line = Some(run.line_i);
+        // 不在这一行里：记下最后一行行尾，供超出行范围的光标兜底
+        let x = t.x + run.line_w;
+        last = Some([x, center_y + (run.line_height - h) * 0.5, 2.0, h]);
     }
     last.or_else(|| Some([t.x, t.y, 2.0, t.line_height]))
 }
 
 /// 命中测试：local_x / local_y 相对于该文字块左上角；返回显示文本 byte 偏移
 pub fn hit_buffer_disp(buf: &Buffer, t: &LaidText, local_x: f32, local_y: f32) -> usize {
-    let mut best: Option<(f32, usize)> = None;
     let mut last_disp = 0usize;
     for run in buf.layout_runs() {
-        let line_start = t.line_starts.get(run.line_i).copied().unwrap_or(0);
+        let base = t.line_starts.get(run.line_i).copied().unwrap_or(0);
         let top = run.line_top;
         let bottom = top + run.line_height;
-        let disp_end = line_start + run.text.len();
-        last_disp = last_disp.max(disp_end);
-        let dist = if local_y < top {
-            top - local_y
-        } else if local_y > bottom {
-            local_y - bottom
-        } else {
-            0.0
-        };
-        if best.is_none() || dist < best.unwrap().0 {
-            best = Some((dist, run.line_i));
-        }
+        let last_end = run.glyphs.last().map(|g| base + g.end).unwrap_or(base);
+        last_disp = last_disp.max(last_end);
         if local_y >= top && local_y <= bottom {
             for g in run.glyphs {
-                let gs = line_start + g.start;
+                let gs = base + g.start;
+                let ge = base + g.end;
                 let x0 = g.x;
                 let x1 = x0 + g.w;
                 if local_x < x0 {
@@ -918,15 +1633,14 @@ pub fn hit_buffer_disp(buf: &Buffer, t: &LaidText, local_x: f32, local_y: f32) -
                 }
                 if local_x <= x1 {
                     if g.w > 0.0 && local_x > x0 + g.w * 0.5 {
-                        return line_start + g.end;
+                        return ge;
                     }
                     return gs;
                 }
             }
-            return disp_end;
+            return last_end;
         }
     }
-    let _ = best;
     last_disp
 }
 
@@ -1031,6 +1745,7 @@ pub fn build_layout(src: &str, fs: &mut FontSystem, cfg: &LayoutConfig) -> DocLa
             buffers,
             total_height: h,
             outline,
+            images: Vec::new(),
             empty: src.is_empty(),
             content_width: width,
         };
@@ -1044,6 +1759,7 @@ pub fn build_layout(src: &str, fs: &mut FontSystem, cfg: &LayoutConfig) -> DocLa
         body_size * 1.85
     };
     let body_color = crate::theme::gc(pal.fg);
+    let mut placed_images: Vec<PlacedImage> = Vec::new();
     let mut y = 0.0f32;
     let empty = src.trim().is_empty();
 
@@ -1070,6 +1786,48 @@ pub fn build_layout(src: &str, fs: &mut FontSystem, cfg: &LayoutConfig) -> DocLa
         let mut block_width = width;
         let mut block_kind = block.kind;
 
+        // 独立成段的图片：能读到本地文件就按真实像素尺寸占位，由 GPU 层绘制纹理。
+        // 图片在所见即所得里始终按图片渲染（不随光标进入展开成源码，避免「图片一聚焦就消失成
+        // 原始 Markdown」）；要改路径/alt 请到源码视图。
+        if block.kind == BlockKind::Paragraph {
+            let content = src
+                .get(block.content_start.min(src.len())..block.content_end.min(src.len()))
+                .unwrap_or("");
+            if let Some((url, _alt)) = sole_image(content) {
+                if let Some(path) = crate::images::resolve(cfg.base_dir, &url) {
+                    if let Some((iw, ih)) = crate::images::dims(&path) {
+                        let scale = (width / iw as f32).min(1.0).max(0.01);
+                        let w = (iw as f32 * scale).min(width);
+                        let h = ih as f32 * scale;
+                        let img_y = block_y + 6.0;
+                        placed_images.push(PlacedImage {
+                            path,
+                            x: 0.0,
+                            y: img_y,
+                            w,
+                            h,
+                            block_start: block.content_start.min(src.len()),
+                            block_end: block.content_end.min(src.len()),
+                        });
+                        laid_blocks.push(LaidBlock {
+                            kind: block.kind,
+                            start: block.start,
+                            end: block.end,
+                            x: 0.0,
+                            y: block_y,
+                            width,
+                            height: h + 8.0,
+                            texts: text_start..text_start,
+                            active: false,
+                            decor: BlockDecor::None,
+                        });
+                        y = img_y + h + body_size * 1.1;
+                        continue;
+                    }
+                }
+            }
+        }
+
         if active {
             // 原始源码模式（展开标记）；去掉末尾空行避免把块间距撑得过大
             let raw_full = src.get(block.start..block.end).unwrap_or("");
@@ -1078,7 +1836,12 @@ pub fn build_layout(src: &str, fs: &mut FontSystem, cfg: &LayoutConfig) -> DocLa
                 BlockKind::Code => (FontKind::Mono, 13.0, 22.1, Weight::NORMAL),
                 BlockKind::Heading(level) => {
                     let em = heading_em(level);
-                    (cfg.font_kind, body_size * em, body_size * em * 1.35, Weight::BOLD)
+                    (
+                        cfg.font_kind,
+                        body_size * em,
+                        body_size * em * 1.35,
+                        Weight::BOLD,
+                    )
                 }
                 _ => (cfg.font_kind, body_size, body_lh, Weight::NORMAL),
             };
@@ -1126,7 +1889,8 @@ pub fn build_layout(src: &str, fs: &mut FontSystem, cfg: &LayoutConfig) -> DocLa
                     let em = heading_em(level);
                     let size = body_size * em;
                     let lh = size * 1.35;
-                    let content = &src[block.content_start.min(src.len())..block.content_end.min(src.len())];
+                    let content =
+                        &src[block.content_start.min(src.len())..block.content_end.min(src.len())];
                     let inline = render_inline(content, block.content_start);
                     let base = BaseStyle {
                         family: cfg.font_kind,
@@ -1161,7 +1925,8 @@ pub fn build_layout(src: &str, fs: &mut FontSystem, cfg: &LayoutConfig) -> DocLa
                     });
                 }
                 BlockKind::Paragraph => {
-                    let content = &src[block.content_start.min(src.len())..block.content_end.min(src.len())];
+                    let content =
+                        &src[block.content_start.min(src.len())..block.content_end.min(src.len())];
                     let inline = render_inline(content, block.content_start);
                     let base = BaseStyle {
                         family: cfg.font_kind,
@@ -1294,9 +2059,62 @@ pub fn build_layout(src: &str, fs: &mut FontSystem, cfg: &LayoutConfig) -> DocLa
         buffers,
         total_height: (y - body_size * 1.1).max(0.0),
         outline,
+        images: placed_images,
         empty,
         content_width: width,
     }
+}
+
+/// 光标位置若是「独立成段的图片」（`![alt](src)` 单独成段），返回该段内容的源码区间。
+pub fn image_block_at(text: &str, pos: usize) -> Option<Range<usize>> {
+    for block in parse_blocks(text) {
+        if block.kind != BlockKind::Paragraph {
+            continue;
+        }
+        let cs = block.content_start.min(text.len());
+        let ce = block.content_end.min(text.len());
+        if pos < cs || pos > ce {
+            continue;
+        }
+        let Some(content) = text.get(cs..ce) else {
+            continue;
+        };
+        if sole_image(content).is_some() {
+            return Some(cs..ce);
+        }
+    }
+    None
+}
+
+/// 段落内容是否只有一个图片（`![alt](src)`），是则返回 (地址, alt)。
+fn sole_image(content: &str) -> Option<(String, String)> {
+    let trimmed = content.trim();
+    if !trimmed.starts_with("![") {
+        return None;
+    }
+    let parser = Parser::new_ext(trimmed, Options::empty()).into_offset_iter();
+    let mut url: Option<String> = None;
+    let mut alt = String::new();
+    let mut in_image = false;
+    let mut closed = false;
+    for (event, _range) in parser {
+        match event {
+            Event::Start(Tag::Paragraph) | Event::End(TagEnd::Paragraph) => {}
+            Event::Start(Tag::Image { dest_url, .. }) if !closed && url.is_none() => {
+                url = Some(dest_url.to_string());
+                in_image = true;
+            }
+            Event::End(TagEnd::Image) if in_image => {
+                in_image = false;
+                closed = true;
+            }
+            Event::Text(t) if in_image => alt.push_str(&t),
+            Event::Code(t) if in_image => alt.push_str(&t),
+            Event::SoftBreak | Event::HardBreak if in_image => alt.push(' '),
+            _ => return None,
+        }
+    }
+    if closed { url.map(|u| (u, alt)) } else { None }
 }
 
 fn heading_em(level: u8) -> f32 {
@@ -1339,7 +2157,8 @@ fn render_code_block(
         color: crate::theme::gc(pal.fg),
         italic: false,
     };
-    let buf = make_buffer(fs, content, &[], base, width - 28.0, pal);
+    let colors = highlight_code(content, &lang, pal);
+    let buf = make_buffer_code(fs, content, &colors, base, width - 28.0, pal);
     let mut map = Vec::new();
     if !content.is_empty() {
         map.push(MapSeg {
@@ -1372,11 +2191,7 @@ fn code_lang(src: &str, block: &Block) -> String {
     let raw = src.get(block.start..block.end).unwrap_or("");
     let first = raw.lines().next().unwrap_or("").trim();
     let after = first.trim_start_matches('`').trim_start_matches('~').trim();
-    after
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_string()
+    after.split_whitespace().next().unwrap_or("").to_string()
 }
 
 fn quote_lines(src: &str, block: &Block) -> Vec<(usize, usize)> {
@@ -1650,6 +2465,29 @@ fn render_table_block(
             break;
         }
     }
+    // 列对齐：分隔行单元格 `:---:` 居中、`---:` 右对齐、其余左对齐
+    let aligns: Vec<u8> = rows
+        .get(1)
+        .map(|(sep, cells)| {
+            if *sep {
+                cells
+                    .iter()
+                    .map(|(cs, ce)| {
+                        let t = src.get(*cs..*ce).unwrap_or("").trim();
+                        if t.starts_with(':') && t.ends_with(':') {
+                            1
+                        } else if t.ends_with(':') {
+                            2
+                        } else {
+                            0
+                        }
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        })
+        .unwrap_or_default();
     // 删除分隔行，标记表头行
     let mut data_rows: Vec<(bool, Vec<(usize, usize)>)> = Vec::new();
     let mut header_rows = 0usize;
@@ -1683,7 +2521,11 @@ fn render_table_block(
     let _ = header_rows;
     // 判断表头：data_rows 第一行在原始 rows 中后面紧跟了 sep
     // 重新扫描一次 header：rows 已被消耗，这里通过原文本判断第二行是分隔行
-    let header_count = if first_followed_by_sep(src, block) { 1 } else { 0 };
+    let header_count = if first_followed_by_sep(src, block) {
+        1
+    } else {
+        0
+    };
     let _ = nrows;
 
     // 第一遍：每格内联 + 自然宽度
@@ -1710,7 +2552,11 @@ fn render_table_block(
                 family: cfg.font_kind,
                 size,
                 line_height: cell_lh,
-                weight: if is_header { Weight::BOLD } else { Weight::NORMAL },
+                weight: if is_header {
+                    Weight::BOLD
+                } else {
+                    Weight::NORMAL
+                },
                 color: crate::theme::gc(pal.fg),
                 italic: false,
             };
@@ -1766,19 +2612,33 @@ fn render_table_block(
                     family: cfg.font_kind,
                     size: cb.base_size,
                     line_height: cell_lh,
-                    weight: if is_header { Weight::BOLD } else { Weight::NORMAL },
+                    weight: if is_header {
+                        Weight::BOLD
+                    } else {
+                        Weight::NORMAL
+                    },
                     color: crate::theme::gc(pal.fg),
                     italic: false,
                 };
                 let inner_w = (cw - pad_x * 2.0).max(16.0);
                 let buf = make_buffer(fs, &cb.inline.display, &cb.inline.spans, base, inner_w, pal);
+                let text_w = buf
+                    .layout_runs()
+                    .map(|r| r.line_w)
+                    .fold(0.0f32, f32::max)
+                    .min(inner_w);
+                let dx = match aligns.get(c).copied().unwrap_or(0) {
+                    1 => ((inner_w - text_w) * 0.5).max(0.0),
+                    2 => (inner_w - text_w).max(0.0),
+                    _ => 0.0,
+                };
                 let starts = line_starts_of(&cb.inline.display);
                 let _ = &mut cursor_texts_start;
                 push_text_item(
                     texts,
                     buffers,
                     buf,
-                    cx + pad_x,
+                    cx + pad_x + dx,
                     row_y + pad_y,
                     inner_w,
                     cell_lh,
