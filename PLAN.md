@@ -38,7 +38,7 @@
 16. **文件与工作区安全**：写盘走「同目录临时文件 + 原子替换」；工作区操作先做词法 normalize + `within_root` / `inside_root` containment 检查；删除目录递归、符号链接只删链接；重命名后同步改绑已打开标签、指纹与最近列表；有未保存改动的打开文档删除前先拦截；外部修改只提示不自动重载。
 17. **工作区与搜索规则**：目录懒加载且只读一层；只列 `.md` / `.markdown` / `.txt` 与子目录，过滤 `.` 开头项与 `node_modules` / `target` / `dist` 等工程目录，单层上限 1000 项并标截断；全文搜索字面量匹配、每行首个命中、200 命中 / 2000 文件 / 深度 16 / 单文件 8 MiB 上限，跳过隐藏项、工程目录与符号链接。
 18. **同步滚动按真实坐标判定**：大纲当前节与侧栏滚动按标题排版后的实际位置计算，不用滚动百分比估算。
-19. **多窗口与单实例**：每个窗口独立持有 `State` / `WindowGpu`，窗口事件按 `WindowId` 分发；`should_exit` 只代表本窗口关闭，根事件循环移除窗口，最后一个窗口关闭才退出；单实例用配置目录下的进程文件锁 `instance.lock` + 请求目录 `instance-requests/`，后启动进程把按自身 cwd 转成绝对路径的参数写进请求文件后退出，主实例轮询取走（带路径新开窗口、无路径聚焦活动窗口）；主窗口负责写窗口几何，所有窗口保存配置时只覆盖相对上次快照改过的字段，避免互相覆盖。
+19. **多窗口与单实例**：每个窗口独立持有 `State` / `WindowGpu`，窗口事件按 `WindowId` 分发；`should_exit` 只代表本窗口关闭，根事件循环移除窗口，最后一个窗口关闭才退出；单实例用配置目录下的进程文件锁 `instance.lock` + 请求目录 `instance-requests/`，后启动进程把按自身 cwd 转成绝对路径的参数写进请求文件后退出，主实例轮询取走（带路径新开窗口、无路径聚焦活动窗口）；共享偏好由各窗口按字段合并写 `config.txt`，主窗口位置 / 大小 / 最大化由 `plugins/window_state.rs` 单独缓存到 `window-state.txt`，避免多窗口互相覆盖。
 
 ---
 
@@ -104,6 +104,7 @@ desktop/     自绘桌面端（crate mdview-gpu）：窗口、GPU 渲染、排�
 | `theme.rs` | 明暗主题色板（sRGB → 线性） |
 | `workspace.rs` | 工作区懒加载目录树模型、目录过滤排序、新建 / 重命名 / 删除、路径改绑、全文搜索 |
 | `plugins/single_instance.rs` | 单实例文件锁与本地请求目录（跨进程打开文件 / 聚焦窗口） |
+| `plugins/window_state.rs` | 主窗口位置 / 大小 / 最大化缓存（独立 `window-state.txt`，原子写入与夹紧校验） |
 
 ### 4.3 渲染与排版流
 
@@ -148,6 +149,7 @@ byte   0  2  5  8  10
 - 标题栏菜单（文件 / 编辑 / 插入 / 视图 / 转到 / 帮助）与二级子菜单（最近打开 / 主题）；
 - 多标签栏、232px 侧栏（上方工作区、下方大纲）、29px 状态栏、查找替换浮层、偏好设置 / 快捷键 / 关于 / 确认弹窗、Toast 3 秒自动收起；
 - 明暗主题（跟随系统 / 亮色 / 暗色），偏好设置与主题、最近打开、工作区、窗口尺寸持久化；
+- 运行日志落盘：启动时初始化滚动日志（同级 `logs/mdview.log` + `error.log`，各 1 MB × 5），帮助菜单可打开日志目录；关键文件 / 工作区 / 窗口 / 单实例 / 恢复事件写入日志；
 - 无头 `--snap` PNG 截图与 `--selftest` 端到端自检。
 
 ### 编辑内核与渲染
@@ -214,7 +216,7 @@ cargo run -p cli -- demo edit
 cargo run -p cli -- <file> outline|stats|blocks|spans|layout|preview|html
 ```
 
-文件对话框、配置目录（`%APPDATA%\mdview` / macOS Application Support / `$XDG_CONFIG_HOME/mdview`）与崩溃备份目录 `backups/` 均由 `desktop` 直接管理；测试与无头场景可通过 `MDVIEW_CONFIG_DIR` 隔离配置目录。
+文件对话框、配置目录（`%APPDATA%\mdview` / macOS Application Support / `$XDG_CONFIG_HOME/mdview`）与崩溃备份目录 `backups/` 均由 `desktop` 直接管理；运行日志按 `support::logging` 约定写到可执行文件同级 `logs/`（同级不可写时回落用户目录），测试与无头场景可通过 `MDVIEW_CONFIG_DIR` 隔离配置目录。
 
 ---
 

@@ -25,8 +25,8 @@ use std::fs;
 use std::io::Write;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use app::{AppState, Effect, FileStore, InlineKind, InsertKind, Message, ViewMode};
@@ -35,6 +35,7 @@ use doc::{
 };
 use encoding_rs::GB18030;
 use glyphon::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Weight, Wrap};
+use plugins::window_state::{self as window_state, WindowState as CachedWindowState};
 use regex::RegexBuilder;
 use render::{
     LAYER_BASE, LAYER_MODAL, LAYER_POPUP, Scene, TextDraw, WindowGpu, create_headless_gpu,
@@ -57,6 +58,20 @@ enum AppEvent {
 
 /// 进程内全局递增的文档 id：多窗口下未命名文档的崩溃备份键依赖它保持唯一。
 static NEXT_DOC_ID: AtomicU64 = AtomicU64::new(1);
+
+/// 本次运行实际生效的日志目录（初始化失败时为 None）。
+static LOG_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+/// 初始化运行日志落盘（同级 `logs/`，不可写时回落到用户目录）。
+fn init_logging() -> Option<PathBuf> {
+    let dir = support::init_logging_default().ok();
+    let _ = LOG_DIR.set(dir.clone());
+    dir
+}
+
+fn current_log_dir() -> Option<PathBuf> {
+    LOG_DIR.get().cloned().flatten()
+}
 
 /// 用系统默认程序打开外链；只放行 http(s) / mailto，避免 `javascript:` 之类被系统当命令执行。
 fn open_url(url: &str) -> bool {
@@ -827,8 +842,9 @@ fn menu_items(s: &State, menu: MenuId) -> Vec<MenuItem> {
         MenuId::Help => vec![
             mi("键盘快捷键", "Ctrl+/", "shortcuts"),
             SEP,
-            mi("打开配置目录", "", "open-config-dir"),
+            mi("打开日志目录", "", "open-logs-dir"),
             mi("打开备份目录", "", "open-backups-dir"),
+            mi("打开配置目录", "", "open-config-dir"),
             SEP,
             mi("关于", "", "about"),
         ],
@@ -1148,14 +1164,10 @@ impl State {
             startup_view: mode_tag(self.prefs.startup_view).into(),
             autosave: self.prefs.autosave,
             workspace: self.ws_root.as_ref().map(|r| r.path.clone()),
-            win_w: Some(self.window_size.0),
-            win_h: Some(self.window_size.1),
-            win_x: self.window_pos.map(|p| p.0),
-            win_y: self.window_pos.map(|p| p.1),
-            maximized: self.window_maximized,
         }
     }
-    /// 启动时读取本机配置（偏好 / 主题 / 最近打开 / 工作区 / 窗口尺寸）。
+    /// 启动时读取本机配置（偏好 / 主题 / 最近打开 / 工作区）。窗口几何由
+    /// `plugins::window_state` 单独缓存，不混在共享配置里。
     fn load_persisted(&mut self) {
         let cfg = persist::load_config();
         self.theme = match cfg.theme.as_str() {
@@ -1179,16 +1191,6 @@ impl State {
         let startup = self.prefs.startup_view;
         self.set_mode(startup);
         self.prefs.autosave = cfg.autosave;
-        if let Some(w) = cfg.win_w {
-            self.window_size.0 = w.clamp(760.0, 6000.0);
-        }
-        if let Some(h) = cfg.win_h {
-            self.window_size.1 = h.clamp(480.0, 6000.0);
-        }
-        if let (Some(x), Some(y)) = (cfg.win_x, cfg.win_y) {
-            self.window_pos = Some((x, y));
-        }
-        self.window_maximized = cfg.maximized;
         if let Some(ws) = cfg.workspace {
             let p = PathBuf::from(&ws);
             if p.is_dir() {
@@ -1225,6 +1227,9 @@ impl State {
                 (None, Some(new)) => d.fingerprint = Some(new),
                 _ => {}
             }
+        }
+        for m in &msgs {
+            log::warn!("外部修改：{m}");
         }
         if let Some(m) = msgs.last() {
             self.toast(m.clone());
@@ -1265,6 +1270,7 @@ impl State {
             }
         }
         if let Some(m) = errors.last() {
+            log::error!("自动保存 / 备份：{m}");
             self.toast(m.clone());
             true
         } else {
@@ -1274,6 +1280,7 @@ impl State {
     /// 把崩溃备份还原成脏文档（保留原路径与原编码）。
     fn apply_recovery(&mut self) {
         let items = std::mem::take(&mut self.pending_recovery);
+        log::info!("恢复崩溃备份：{} 篇", items.len());
         for item in items {
             persist::remove_backup_file(&item.file);
             let enc = Enc::from_tag(&item.enc);
@@ -1301,9 +1308,12 @@ impl State {
         self.scroll_to_caret = true;
     }
     fn discard_recovery(&mut self) {
+        let mut count = 0usize;
         for item in std::mem::take(&mut self.pending_recovery) {
             persist::remove_backup_file(&item.file);
+            count += 1;
         }
+        log::info!("丢弃崩溃备份：{count} 篇");
     }
     fn build_find_regex(&self) -> Result<regex::Regex, ()> {
         let query = self.find.text.as_str();
@@ -4754,9 +4764,17 @@ impl State {
         }
         match read_file(&abs) {
             Ok((text, enc, crlf)) => {
+                let bytes = text.len();
                 let id = self.alloc_id();
                 let mut doc = Doc::from_text(id, Some(abs.clone()), text, enc);
                 doc.crlf = crlf;
+                log::info!(
+                    "打开文件：{}（{} 字节，编码={}，CRLF={}）",
+                    abs.display(),
+                    bytes,
+                    enc.display(),
+                    crlf
+                );
                 if self.doc().pristine() {
                     let ai = self.active_index();
                     self.docs[ai] = doc;
@@ -4776,7 +4794,10 @@ impl State {
                 }
                 self.toast("已打开文件");
             }
-            Err(e) => self.toast(format!("打开文件失败：{e}")),
+            Err(e) => {
+                log::warn!("打开文件失败：{}：{e}", abs.display());
+                self.toast(format!("打开文件失败：{e}"));
+            }
         }
     }
     fn workspace_path(&self) -> Option<PathBuf> {
@@ -4784,6 +4805,7 @@ impl State {
     }
     fn open_workspace_dir(&mut self, dir: PathBuf) -> Result<(), String> {
         let listing = workspace::read_dir(&dir)?;
+        let ws_path = listing.path.clone();
         self.ws_root = Some(workspace::Node {
             name: listing.name,
             path: listing.path,
@@ -4798,6 +4820,7 @@ impl State {
         self.ws_search_hits.clear();
         self.ws_search_truncated = false;
         self.ws_search_pending = None;
+        log::info!("打开工作区：{ws_path}");
         Ok(())
     }
     /// 重新读取根目录与所有已展开的子目录，保留展开状态。
@@ -4977,12 +5000,16 @@ impl State {
                 }
                 match workspace::create_file(Path::new(&inline.dir), &value) {
                     Ok(entry) => {
+                        log::info!("工作区新建文件：{}", entry.path);
                         self.ws_inline = None;
                         self.refresh_workspace();
                         self.open_path(PathBuf::from(&entry.path));
                         self.toast(format!("已新建：{}", entry.name));
                     }
-                    Err(e) => self.toast(e),
+                    Err(e) => {
+                        log::warn!("工作区新建文件失败：{e}");
+                        self.toast(e);
+                    }
                 }
             }
             WsInlineKind::NewFolder => {
@@ -4992,11 +5019,15 @@ impl State {
                 }
                 match workspace::create_folder(Path::new(&inline.dir), &value) {
                     Ok(entry) => {
+                        log::info!("工作区新建文件夹：{}", entry.path);
                         self.ws_inline = None;
                         self.refresh_workspace();
                         self.toast(format!("已新建：{}", entry.name));
                     }
-                    Err(e) => self.toast(e),
+                    Err(e) => {
+                        log::warn!("工作区新建文件夹失败：{e}");
+                        self.toast(e);
+                    }
                 }
             }
             WsInlineKind::Rename => {
@@ -5010,12 +5041,16 @@ impl State {
                 }
                 match workspace::rename_entry(Path::new(&old), &value) {
                     Ok(entry) => {
+                        log::info!("工作区重命名：{} → {}", old, entry.path);
                         self.rebind_after_rename(Path::new(&old), Path::new(&entry.path));
                         self.ws_inline = None;
                         self.refresh_workspace();
                         self.toast(format!("已重命名：{}", entry.name));
                     }
-                    Err(e) => self.toast(e),
+                    Err(e) => {
+                        log::warn!("工作区重命名失败：{e}");
+                        self.toast(e);
+                    }
                 }
             }
         }
@@ -5119,6 +5154,7 @@ impl State {
         let crlf = self.docs[index].crlf;
         match write_file(&abs, &text, enc, crlf) {
             Ok(()) => {
+                log::info!("保存文件：{}", abs.display());
                 let old_path = self.docs[index].path.clone();
                 let id = self.docs[index].id;
                 let doc = &mut self.docs[index];
@@ -5135,6 +5171,7 @@ impl State {
                 true
             }
             Err(e) => {
+                log::error!("保存文件失败：{}：{e}", abs.display());
                 self.toast(format!("保存失败：{e}"));
                 false
             }
@@ -5186,8 +5223,14 @@ impl State {
         };
         let html = render_markdown_html(&text, base_dir.as_deref(), &title);
         match fs::write(&path, html) {
-            Ok(()) => self.toast(format!("已导出：{}", path.display())),
-            Err(e) => self.toast(format!("导出失败：{e}")),
+            Ok(()) => {
+                log::info!("导出 HTML：{}", path.display());
+                self.toast(format!("已导出：{}", path.display()));
+            }
+            Err(e) => {
+                log::error!("导出 HTML 失败：{}：{e}", path.display());
+                self.toast(format!("导出失败：{e}"));
+            }
         }
     }
     /// 重新加载入口：脏文档先确认，未命名文档直接提示。
@@ -5210,6 +5253,7 @@ impl State {
         };
         match read_file(&path) {
             Ok((text, enc, crlf)) => {
+                log::info!("重新加载：{}", path.display());
                 let id = self.doc().id;
                 let mut doc = Doc::from_text(id, Some(path), text, enc);
                 doc.crlf = crlf;
@@ -5218,7 +5262,10 @@ impl State {
                 self.docs[i] = doc;
                 self.toast("已重新加载");
             }
-            Err(e) => self.toast(format!("重新加载失败：{e}")),
+            Err(e) => {
+                log::warn!("重新加载失败：{}：{e}", path.display());
+                self.toast(format!("重新加载失败：{e}"));
+            }
         }
     }
     fn new_tab(&mut self) {
@@ -5483,6 +5530,7 @@ impl State {
         let target = if let Some(dir) = doc_path.as_deref().and_then(|p| p.parent()) {
             let assets = dir.join("assets");
             if let Err(e) = fs::create_dir_all(&assets) {
+                log::error!("创建 assets 目录失败：{}：{e}", assets.display());
                 self.toast(format!("创建 assets 目录失败：{e}"));
                 return;
             }
@@ -5515,15 +5563,22 @@ impl State {
                 }
             }
             if let Err(e) = fs::copy(&src, &candidate) {
+                log::error!(
+                    "复制图片失败：{} → {}：{e}",
+                    src.display(),
+                    candidate.display()
+                );
                 self.toast(format!("复制图片失败：{e}"));
                 return;
             }
+            log::info!("插入图片：{} → {}", src.display(), candidate.display());
             candidate
                 .strip_prefix(dir)
                 .unwrap_or(&candidate)
                 .to_string_lossy()
                 .replace('\\', "/")
         } else {
+            log::info!("插入图片（文档未保存，绝对路径）：{}", src.display());
             self.toast("文档尚未保存，插入的是绝对路径");
             src.to_string_lossy().replace('\\', "/")
         };
@@ -5960,6 +6015,7 @@ struct WindowApp {
     last_config_sync: Instant,
     saved_cfg: persist::StoredConfig,
     saved_recent: Vec<PathBuf>,
+    saved_window: CachedWindowState,
 }
 
 impl WindowApp {
@@ -5969,6 +6025,13 @@ impl WindowApp {
         let mut state = State::new();
         state.event_proxy = Some(proxy);
         state.load_persisted();
+        let mut saved_window = CachedWindowState::default();
+        if is_primary {
+            saved_window = window_state::load(&persist::config_dir());
+            state.window_size = (saved_window.width, saved_window.height);
+            state.window_pos = saved_window.x.zip(saved_window.y);
+            state.window_maximized = saved_window.maximized;
+        }
         let saved_cfg = state.stored_config();
         let saved_recent = state.recent.clone();
         if show_recovery {
@@ -5997,6 +6060,7 @@ impl WindowApp {
             last_config_sync: now,
             saved_cfg,
             saved_recent,
+            saved_window,
         }
     }
 
@@ -6024,7 +6088,10 @@ impl WindowApp {
         let mut attrs = Window::default_attributes()
             .with_title(APP_NAME)
             .with_inner_size(LogicalSize::new(win_w, win_h))
-            .with_min_inner_size(LogicalSize::new(760.0, 480.0))
+            .with_min_inner_size(LogicalSize::new(
+                window_state::MIN_WIDTH,
+                window_state::MIN_HEIGHT,
+            ))
             .with_decorations(false);
         if let Some((x, y)) = app.state.window_pos {
             attrs = attrs.with_position(LogicalPosition::new(x, y));
@@ -6074,8 +6141,7 @@ impl WindowApp {
         app
     }
 
-    /// 把本窗口相对上次快照改过的字段覆盖到最新磁盘配置上：
-    /// 共享偏好（主题 / 字体 / 工作区等）互相保留，窗口几何只有主窗口负责写。
+    /// 把本窗口相对上次快照改过的共享偏好字段覆盖到最新磁盘配置上。
     fn merge_save_config(&self, local: &persist::StoredConfig) {
         let base = &self.saved_cfg;
         let mut next = persist::load_config();
@@ -6112,38 +6178,40 @@ impl WindowApp {
             next.workspace = local.workspace.clone();
             changed = true;
         }
-        if self.is_primary {
-            if local.win_w != base.win_w {
-                next.win_w = local.win_w;
-                changed = true;
-            }
-            if local.win_h != base.win_h {
-                next.win_h = local.win_h;
-                changed = true;
-            }
-            if local.win_x != base.win_x {
-                next.win_x = local.win_x;
-                changed = true;
-            }
-            if local.win_y != base.win_y {
-                next.win_y = local.win_y;
-                changed = true;
-            }
-            if local.maximized != base.maximized {
-                next.maximized = local.maximized;
-                changed = true;
-            }
-        }
         if changed {
             let _ = persist::save_config(&next);
         }
     }
 
-    /// 同步共享配置与最近打开：只写本窗口改动的字段，最近打开与磁盘合并。
+    /// 当前窗口几何快照，交给 `plugins::window_state` 缓存。
+    fn window_state_snapshot(&self) -> CachedWindowState {
+        CachedWindowState {
+            width: self.state.window_size.0,
+            height: self.state.window_size.1,
+            x: self.state.window_pos.map(|p| p.0),
+            y: self.state.window_pos.map(|p| p.1),
+            maximized: self.state.window_maximized,
+        }
+    }
+
+    /// 只由主窗口写几何缓存；几何没变就不落盘。
+    fn sync_window_state(&mut self) {
+        if !self.is_primary {
+            return;
+        }
+        let current = self.window_state_snapshot();
+        if current != self.saved_window {
+            let _ = window_state::save(&persist::config_dir(), &current);
+            self.saved_window = current;
+        }
+    }
+
+    /// 同步共享配置、窗口几何与最近打开：只写本窗口改动的字段，最近打开与磁盘合并。
     fn sync_persisted(&mut self) {
         let local = self.state.stored_config();
         self.merge_save_config(&local);
         self.saved_cfg = local;
+        self.sync_window_state();
         let disk = persist::load_recent();
         if self.state.recent != self.saved_recent {
             let mut merged = self.state.recent.clone();
@@ -6167,6 +6235,7 @@ impl WindowApp {
         let local = self.state.stored_config();
         self.merge_save_config(&local);
         self.saved_cfg = local;
+        self.sync_window_state();
         let mut merged = self.state.recent.clone();
         for p in persist::load_recent() {
             if !merged.iter().any(|x| same_path(x, &p)) {
@@ -6458,10 +6527,14 @@ impl WindowApp {
                     ConfirmKind::DeleteWorkspace { path, name, .. } => {
                         match workspace::delete_entry(Path::new(&path)) {
                             Ok(()) => {
+                                log::info!("删除工作区条目：{path}");
                                 self.state.refresh_workspace();
                                 self.state.toast(format!("已删除：{name}"));
                             }
-                            Err(e) => self.state.toast(e),
+                            Err(e) => {
+                                log::warn!("删除工作区条目失败：{path}：{e}");
+                                self.state.toast(e);
+                            }
                         }
                     }
                 }
@@ -6533,6 +6606,14 @@ impl WindowApp {
                     self.state.toast("无法打开配置目录");
                 }
             }
+            "open-logs-dir" => match current_log_dir() {
+                Some(dir) => {
+                    if !open_dir(&dir) {
+                        self.state.toast("无法打开日志目录");
+                    }
+                }
+                None => self.state.toast("日志目录不可用"),
+            },
             "open-backups-dir" => {
                 if !open_dir(&persist::backups_dir()) {
                     self.state.toast("无法打开备份目录");
@@ -7708,6 +7789,12 @@ impl App {
         } else {
             self.cascade_spawn()
         };
+        log::info!(
+            "创建窗口：主窗口={} 文件={:?} 位置尺寸={:?}",
+            is_primary,
+            initial_file.as_deref().map(|p| p.display().to_string()),
+            spawn
+        );
         let app = WindowApp::create(
             event_loop,
             initial_file,
@@ -7717,8 +7804,13 @@ impl App {
             spawn,
         );
         let Some(id) = app.window.as_ref().map(|w| w.id()) else {
+            log::error!("创建窗口失败：未拿到 WindowId");
             return;
         };
+        log::info!(
+            "窗口已创建：id={id:?} 当前窗口数={}",
+            self.windows.len() + 1
+        );
         self.order.push(id);
         self.windows.insert(id, app);
         self.active = Some(id);
@@ -7759,6 +7851,7 @@ impl App {
             if let Some(mut app) = self.windows.remove(&id) {
                 app.save_persisted();
             }
+            log::info!("关闭窗口：id={id:?} 剩余窗口数={}", self.windows.len());
             self.order.retain(|x| *x != id);
             if self.active == Some(id) {
                 self.active = self.order.last().copied();
@@ -7770,13 +7863,8 @@ impl App {
                     if let Some(app) = self.windows.get_mut(&next_id) {
                         app.is_primary = true;
                         // 以磁盘里上一任主窗口的几何作为基线，让本窗口下一拍
-                        // 把自己的真实位置 / 尺寸 / 最大化状态写进去。
-                        let disk = persist::load_config();
-                        app.saved_cfg.win_w = disk.win_w;
-                        app.saved_cfg.win_h = disk.win_h;
-                        app.saved_cfg.win_x = disk.win_x;
-                        app.saved_cfg.win_y = disk.win_y;
-                        app.saved_cfg.maximized = disk.maximized;
+                        // 把自己的真实位置 / 尺寸 / 最大化状态写进缓存。
+                        app.saved_window = window_state::load(&persist::config_dir());
                     }
                 }
             }
@@ -7832,8 +7920,14 @@ impl ApplicationHandler<AppEvent> for App {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         for request in plugins::single_instance::take_requests(&self.config_dir) {
             match request {
-                Some(path) => self.spawn_window(event_loop, Some(path), false),
-                None => self.focus_active(),
+                Some(path) => {
+                    log::info!("第二实例请求打开：{}", path.display());
+                    self.spawn_window(event_loop, Some(path), false);
+                }
+                None => {
+                    log::info!("第二实例请求聚焦现有窗口");
+                    self.focus_active();
+                }
             }
         }
         let mut wait = Duration::from_millis(250);
@@ -7875,11 +7969,13 @@ fn run_application(initial_file: Option<PathBuf>) -> Result<(), String> {
             // 已有实例在运行：把绝对路径发给它，后启动的进程直接退出。
             // 路径必须按本进程的工作目录转绝对，否则主进程会按自己的 cwd 解析。
             let abs = initial_file.map(|p| std::path::absolute(&p).unwrap_or(p));
+            log::info!("检测到已有实例，转发请求：文件={:?}", abs);
             plugins::single_instance::send_request(&config_dir, abs.as_deref())
                 .map_err(|e| e.to_string())?;
             return Ok(());
         }
     };
+    log::info!("单实例锁已获取，准备进入事件循环");
     let event_loop = EventLoop::<AppEvent>::with_user_event()
         .build()
         .map_err(|e| e.to_string())?;
@@ -7939,6 +8035,15 @@ fn run_snapshot(
 }
 
 fn run_selftest() -> Result<(), String> {
+    match current_log_dir() {
+        Some(dir) => {
+            if !dir.join("mdview.log").is_file() || !dir.join("error.log").is_file() {
+                return Err(format!("日志文件缺失：{}", dir.display()).into());
+            }
+            log::info!("自检：日志落盘目录 {}", dir.display());
+        }
+        None => return Err("日志目录初始化失败".into()),
+    }
     let mut gpu = create_headless_gpu();
     let mut s = State::new();
     apply_scene(&mut s, "demo");
@@ -8055,11 +8160,6 @@ fn run_selftest() -> Result<(), String> {
         tab_width: 4,
         startup_view: "reading".into(),
         workspace: Some("C:\\work\\docs".into()),
-        win_w: Some(1000.0),
-        win_h: Some(700.0),
-        win_x: Some(120.0),
-        win_y: Some(80.0),
-        maximized: true,
     };
     persist::save_config(&cfg).map_err(|e| e.to_string())?;
     if persist::load_config() != cfg {
@@ -8665,10 +8765,36 @@ fn run_selftest() -> Result<(), String> {
         if a.docs[0].id == b.docs[0].id {
             return Err("doc ids must be unique across windows".into());
         }
-        let mut restored = State::new();
-        restored.load_persisted();
-        if restored.window_pos != Some((120.0, 80.0)) || !restored.window_maximized {
-            return Err("window geometry persistence failed".into());
+        let wdir = tmp.join("window-state");
+        let cached = CachedWindowState {
+            width: 1000.0,
+            height: 700.0,
+            x: Some(120.0),
+            y: Some(80.0),
+            maximized: true,
+        };
+        window_state::save(&wdir, &cached).map_err(|e| e.to_string())?;
+        if window_state::load(&wdir) != cached {
+            return Err("window state cache roundtrip failed".into());
+        }
+        let clamped = CachedWindowState {
+            width: 10.0,
+            height: 10.0,
+            x: Some(f32::NAN),
+            y: Some(50.0),
+            maximized: false,
+        };
+        window_state::save(&wdir, &clamped).map_err(|e| e.to_string())?;
+        let loaded = window_state::load(&wdir);
+        if loaded.width != window_state::MIN_WIDTH
+            || loaded.height != window_state::MIN_HEIGHT
+            || loaded.x.is_some()
+            || loaded.y.is_some()
+        {
+            return Err(format!("window state cache clamp wrong: {loaded:?}").into());
+        }
+        if window_state::load(&tmp.join("no-such-window-state")) != CachedWindowState::default() {
+            return Err("window state cache default wrong".into());
         }
         let inst_dir = tmp.join("instance");
         let primary = plugins::single_instance::acquire(&inst_dir)
@@ -8767,21 +8893,43 @@ fn main() {
         }
         i += 1;
     }
+    let log_dir = init_logging();
+    log::info!(
+        "启动 mdview-gpu v{} 日志目录={}{}",
+        env!("CARGO_PKG_VERSION"),
+        log_dir
+            .as_ref()
+            .map(|d| d.display().to_string())
+            .unwrap_or_else(|| "<不可用>".into()),
+        if selftest {
+            "（自检模式）"
+        } else if snap.is_some() {
+            "（截图模式）"
+        } else {
+            ""
+        }
+    );
     if selftest {
+        log::info!("自检开始");
         if let Err(e) = run_selftest() {
+            log::error!("自检失败：{e}");
             eprintln!("selftest failed: {e}");
             std::process::exit(1);
         }
+        log::info!("自检通过");
         return;
     }
     if let Some(out) = snap {
+        log::info!("无头截图：scene={scene} size={size:?} out={out}");
         if let Err(e) = run_snapshot(&scene, size, scale, &out, file.clone()) {
+            log::error!("无头截图失败：{e}");
             eprintln!("snapshot failed: {e}");
             std::process::exit(1);
         }
         return;
     }
     if let Err(e) = run_application(file) {
+        log::error!("窗口启动失败：{e}");
         eprintln!("window failed: {e}");
         std::process::exit(1);
     }

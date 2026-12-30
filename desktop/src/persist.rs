@@ -91,11 +91,6 @@ pub struct StoredConfig {
     pub startup_view: String,
     pub autosave: bool,
     pub workspace: Option<String>,
-    pub win_w: Option<f32>,
-    pub win_h: Option<f32>,
-    pub win_x: Option<f32>,
-    pub win_y: Option<f32>,
-    pub maximized: bool,
 }
 
 impl Default for StoredConfig {
@@ -109,11 +104,6 @@ impl Default for StoredConfig {
             startup_view: "wysiwyg".into(),
             autosave: false,
             workspace: None,
-            win_w: None,
-            win_h: None,
-            win_x: None,
-            win_y: None,
-            maximized: false,
         }
     }
 }
@@ -155,35 +145,6 @@ pub fn load_config() -> StoredConfig {
             }
             "autosave" => cfg.autosave = v.trim() == "1" || v.trim() == "true",
             "workspace" if !v.is_empty() => cfg.workspace = Some(v.to_string()),
-            "win_w" => {
-                if let Ok(n) = v.trim().parse::<f32>() {
-                    if n >= 400.0 {
-                        cfg.win_w = Some(n);
-                    }
-                }
-            }
-            "win_h" => {
-                if let Ok(n) = v.trim().parse::<f32>() {
-                    if n >= 300.0 {
-                        cfg.win_h = Some(n);
-                    }
-                }
-            }
-            "win_x" => {
-                if let Ok(n) = v.trim().parse::<f32>() {
-                    if n.is_finite() {
-                        cfg.win_x = Some(n);
-                    }
-                }
-            }
-            "win_y" => {
-                if let Ok(n) = v.trim().parse::<f32>() {
-                    if n.is_finite() {
-                        cfg.win_y = Some(n);
-                    }
-                }
-            }
-            "maximized" => cfg.maximized = v.trim() == "1" || v.trim() == "true",
             _ => {}
         }
     }
@@ -202,21 +163,6 @@ pub fn save_config(cfg: &StoredConfig) -> io::Result<()> {
     out.push_str(&format!("autosave={}\n", if cfg.autosave { 1 } else { 0 }));
     if let Some(ws) = &cfg.workspace {
         out.push_str(&format!("workspace={}\n", ws));
-    }
-    if let Some(w) = cfg.win_w {
-        out.push_str(&format!("win_w={}\n", w));
-    }
-    if let Some(h) = cfg.win_h {
-        out.push_str(&format!("win_h={}\n", h));
-    }
-    if let Some(x) = cfg.win_x {
-        out.push_str(&format!("win_x={}\n", x));
-    }
-    if let Some(y) = cfg.win_y {
-        out.push_str(&format!("win_y={}\n", y));
-    }
-    if cfg.maximized {
-        out.push_str("maximized=1\n");
     }
     atomic_write(&config_file(), out.as_bytes())
 }
@@ -243,7 +189,7 @@ pub fn save_recent(list: &[PathBuf]) -> io::Result<()> {
     atomic_write(&recent_file(), out.as_bytes())
 }
 
-fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let tmp = path.with_extension("tmp");
     fs::write(&tmp, bytes)?;
     if let Err(err) = fs::rename(&tmp, path) {

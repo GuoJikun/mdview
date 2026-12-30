@@ -20,3 +20,5 @@ regex = "1"
 pulldown-cmark = "0.13"
 markdown = { workspace = true }
 app = { workspace = true }
+support = { workspace = true }
+log = { workspace = true }
