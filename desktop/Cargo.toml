@@ -5,9 +5,6 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "mdview reimplemented as a fully self-drawn GPU window (winit + wgpu + cosmic-text/glyphon)"
 
-# 独立 workspace：不挂到 mdview 主 workspace，避免 workspace inheritance 冲突
-[workspace]
-
 [dependencies]
 wgpu = "30.0.1"
 winit = "0.30.13"
@@ -21,6 +18,3 @@ rfd = { version = "0.16", default-features = false }
 encoding_rs = "0.8"
 regex = "1"
 pulldown-cmark = "0.13"
-
-[profile.dev]
-debug = 0
