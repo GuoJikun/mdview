@@ -4204,11 +4204,24 @@ impl ApplicationHandler for WindowApp {
         if self.window.is_some() {
             return;
         }
-        let attrs = Window::default_attributes()
+        let mut attrs = Window::default_attributes()
             .with_title(APP_NAME)
             .with_inner_size(LogicalSize::new(1200.0, 820.0))
             .with_min_inner_size(LogicalSize::new(760.0, 480.0))
             .with_decorations(false);
+        // 无边框窗口在支持的平台启用系统窗口阴影：
+        // Windows 用 DWM 的 undecorated shadow，macOS 用 NSWindow.hasShadow。
+        // 其余平台（X11 / Wayland）由窗口管理器 / 合成器决定是否给阴影。
+        #[cfg(target_os = "windows")]
+        {
+            use winit::platform::windows::WindowAttributesExtWindows;
+            attrs = attrs.with_undecorated_shadow(true);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use winit::platform::macos::WindowAttributesExtMacOS;
+            attrs = attrs.with_has_shadow(true);
+        }
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
         window.set_ime_allowed(true);
         let scale = window.scale_factor() as f32;

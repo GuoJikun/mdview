@@ -4,7 +4,7 @@
 
 ## 技术栈
 
-- 窗口 / 事件：`winit`（无边框窗口，自绘标题栏，自己处理拖动、边缘缩放、最大化）
+- 窗口 / 事件：`winit`（无边框窗口，自绘标题栏，自己处理拖动、边缘缩放、最大化；Windows 启用 `with_undecorated_shadow(true)`、macOS 启用 `with_has_shadow(true)` 获得系统窗口阴影）
 - GPU：`wgpu`（圆角矩形 SDF 实例化管线 + glyphon 文本管线）
 - 文本排版：`cosmic-text` / `glyphon`（字体回退、CJK、断行、字形图集）
 - 剪贴板：`arboard`；系统文件对话框：`rfd`
