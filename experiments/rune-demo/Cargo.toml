@@ -12,7 +12,7 @@ exclude = ["vendor"]
 # Rune 固定到 dev 的 rev；如果本机 git 访问 GitHub 失败，走代理：
 #   $env:HTTPS_PROXY="http://127.0.0.1:10808"; $env:HTTP_PROXY="http://127.0.0.1:10808"
 [dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "69838344718e28d85cd114b9b295ff3e97c401f1" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "69838344718e28d85cd114b9b295ff3e97c401f1", features = ["native-file-dialog"] }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "69838344718e28d85cd114b9b295ff3e97c401f1", default-features = false, features = ["markdown", "syntax"] }
 encoding_rs = "0.8"
 regex = "1"

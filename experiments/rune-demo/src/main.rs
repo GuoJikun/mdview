@@ -1715,6 +1715,7 @@ fn titlebar(s: &State, ui: &Ui) -> El {
         .w_full()
         .h(TITLE_H)
         .center_y()
+        .window_drag()
         .fill(ui.chrome)
         .border_sides([0.0, 0.0, 1.0, 0.0], ui.hairline)
         .child(left)
@@ -4491,7 +4492,7 @@ fn init_state() -> State {
 }
 
 fn main() {
-    rune::run(AppSpec::<State> {
+    let spec = AppSpec::<State> {
         scenes: &[
             ("empty", scene_empty),
             ("demo", scene_demo),
@@ -4510,5 +4511,10 @@ fn main() {
             ("about", scene_about),
         ],
         ..AppSpec::new(APP_NAME, (1200.0, 820.0), init_state, view)
-    });
+    };
+    // 自绘标题栏：替换原生标题栏（保留 Windows 缩放边缘 / Aero Snap / 系统菜单），
+    // 自己画窗口按钮，避免出现两条标题栏。
+    rune::App::new(spec)
+        .titlebar(rune::Titlebar::new(TITLE_H).controls(false))
+        .run();
 }
