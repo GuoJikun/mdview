@@ -1,15 +1,15 @@
 //! 图片资源路径解析。
 //!
-//! 只做纯路径运算，不读文件、不依赖 Tauri：桌面层拿到结果后再决定如何加载。
+//! 只做纯路径运算，不读文件、不绑定具体 GUI：桌面层拿到结果后再决定如何加载。
 //! 两条硬规则：
 //!
-//! 1. 远程 URL（`http(s)` / `data:`）不在这里处理，原样交给前端；
+//! 1. 远程 URL（`http(s)` / `data:`）不在这里处理，原样交给调用方；
 //! 2. 本地路径必须落在 Markdown 所在目录内， lexical 与 canonical 双重检查，
 //!    防止 `![x](../../secret.png)` 借图片标签读走沙箱外的文件。
 
 use std::path::{Component, Path, PathBuf};
 
-/// 远程或内联资源，前端可以直接塞进 `img.src`。
+/// 远程或内联资源，调用方可以直接加载（或塞进 `img.src`）。
 pub fn is_inline_or_remote(url: &str) -> bool {
     let lower = url.trim().to_ascii_lowercase();
     lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("data:")
@@ -38,7 +38,7 @@ pub fn mime_for(path: &Path) -> &'static str {
 /// 把图片 URL 解析为文档目录内的本地路径。
 ///
 /// 支持相对路径、`file://` URL 与绝对路径；后两者同样受目录沙箱约束。
-/// query / fragment 不参与路径。文件不存在时仍返回规范化后的路径，让前端
+/// query / fragment 不参与路径。文件不存在时仍返回规范化后的路径，让调用方
 /// 走一次加载失败并回退占位符。
 pub fn resolve_local(base: &Path, url: &str) -> Option<PathBuf> {
     let url = url.trim();

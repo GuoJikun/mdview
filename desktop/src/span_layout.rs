@@ -1,9 +1,7 @@
 //! 停靠点驱动的排版层：以 `markdown` 的 `Block.spans` 为唯一投影来源，
 //! 把每个块排成 cosmic-text Buffer，同时维护精确的「显示 byte ↔ 源码 byte」映射。
 //!
-//! 与旧 `doc.rs::build_layout` 的区别：不再有「活动块展开整块源码」——
-//! 隐藏标记永远不进入显示文本（与 Tauri 版一致，靠停靠点表让光标跨过它们），
-//! 所有块都按可见 span 折叠渲染。
+//! 隐藏标记永远不进入显示文本，靠停靠点表让光标跨过它们；所有块都按可见 span 折叠渲染。
 
 use std::ops::Range;
 use std::path::Path;

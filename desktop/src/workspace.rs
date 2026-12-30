@@ -1,6 +1,5 @@
 //! 工作区文件管理：懒加载目录树、新建 / 重命名 / 删除、全文搜索。
-//! 目录逻辑与 Tauri 版 `src-tauri/src/workspace.rs` 保持同一套规则（白名单过滤、
-//! 排序、路径不越界、搜索上限）。
+//! 目录规则：白名单过滤、排序、路径 containment 与搜索上限。
 
 use std::path::{Component, Path, PathBuf};
 

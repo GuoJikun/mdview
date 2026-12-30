@@ -1,9 +1,10 @@
-//! Markdown 解析、内联投影与文档布局（源码 byte ↔ 显示 glyph 的映射核心）。
+//! 排版数据模型与源码视图辅助解析（源码 byte ↔ 显示 glyph 映射的基础类型）。
 //!
-//! 设计对应 mdview 的「源码是唯一真值」：
-//! - 每个顶层块都有源码字节区间；光标所在块展开为原始源码（raw），其余块折叠渲染；
+//! 所见即所得视图的投影由 `markdown` 的整篇解析产出（`spans + hidden`），由
+//! `span_layout.rs` 按停靠点排版；本模块提供共享的布局类型（`DocLayout` / `LaidText` /
+//! `MapSeg` / `Heading` / `PlacedImage`）以及源码视图与链接识别用的轻量行级解析。
 //! - 每个渲染后的文字 glyph 都能映射回源码字节，支持点击定位、选区、复制；
-//! - 排版交给 cosmic-text（Buffer / LayoutRun / LayoutGlyph），我们只维护映射与块布局。
+//! - 排版交给 cosmic-text（Buffer / LayoutRun / LayoutGlyph），这里只维护映射与块布局。
 
 use glyphon::Buffer;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
@@ -409,7 +410,7 @@ pub struct LinkHit {
     pub is_image: bool,
 }
 
-/// 在源码里找包含 byte 位置的行内链接 / 图片（只解析光标所在块）。
+/// 在源码里找包含 byte 位置的行内链接 / 图片。
 pub fn link_at(src: &str, byte: usize) -> Option<LinkHit> {
     let blocks = parse_blocks(src);
     let block = blocks.iter().find(|b| byte >= b.start && byte <= b.end)?;

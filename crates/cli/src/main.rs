@@ -5,11 +5,9 @@
 
 use std::{env, fs, process};
 
-use log::{error, info, warn};
-use app::{
-    AppState, CollectingSink, Effect, InMemoryFileStore, Message, RenderSink, ViewMode,
-};
+use app::{AppState, CollectingSink, Effect, InMemoryFileStore, Message, RenderSink, ViewMode};
 use core::Document;
+use log::{error, info, warn};
 use markdown::{Block, BlockKind, DocumentLayout, MarkdownParser, ParseResult};
 
 const DEMO: &str = "# 标题\n\n你好 **world**\n\n```rust\nfn main() {}\n```\n";

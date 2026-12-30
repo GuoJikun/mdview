@@ -1,9 +1,10 @@
-//! mdview on GPU（路线 A：完全自绘窗口）
+//! mdview 桌面端（完全自绘 GPU 窗口）
 //!
 //! 技术栈：winit 0.30 + wgpu 30 + cosmic-text 0.19 / glyphon 0.12。
-//! - 窗口、标题栏、菜单、侧栏、状态栏、弹窗全部由 GPU 自绘（无 Rune / 无 WebView）
+//! - 窗口、标题栏、菜单、侧栏、状态栏、弹窗全部由 GPU 自绘，不嵌入 WebView
 //! - 正文区是自研的所见即所得 Markdown 编辑器：
-//!   * 源码是唯一真值；每个顶层块在光标进入时展开为原始源码，离开时折叠成渲染样式
+//!   * 源码是唯一真值；整篇解析产出 `spans + hidden`，隐藏标记始终不进入显示文本，
+//!     光标按停靠点表跨过它们
 //!   * 基于 cosmic-text 排版，维护源码 byte ↔ 显示 glyph 的映射
 //!   * 支持点击定位、拖选、键盘编辑、输入法提交、撤销/重做、查找高亮
 
@@ -25,12 +26,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use app::{AppState, Effect, FileStore, InlineKind, InsertKind, Message, ViewMode};
 use doc::{
     BlockKind, DocLayout, FontKind, hit_buffer_disp, map_disp_range_to_src, map_disp_to_src,
 };
 use encoding_rs::GB18030;
 use glyphon::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Weight, Wrap};
-use app::{AppState, Effect, FileStore, InlineKind, InsertKind, Message, ViewMode};
 use regex::RegexBuilder;
 use render::{
     LAYER_BASE, LAYER_MODAL, LAYER_POPUP, Scene, TextDraw, WindowGpu, create_headless_gpu,
@@ -1063,7 +1064,7 @@ impl State {
         let pal = Palette::new(self.effective_dark());
         let reading = self.mode == Mode::Reading;
         let source_mode = self.mode == Mode::Source;
-        // 未保存的文档与 Tauri 版一致，退到进程当前目录解析相对图片路径
+        // 未保存的文档退到进程当前目录解析相对图片路径
         let base_dir = self
             .doc()
             .path

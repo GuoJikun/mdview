@@ -3,8 +3,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use log::{info, warn};
 use core::Document;
+use log::{info, warn};
 use markdown::{
     BlockFrame, BlockKind, Caret, DocumentLayout, Gravity, MarkdownParser, ParseResult, Patch,
     Selection, SourceMap, SpanKind, TableGrid, block_frames, diff_frames,
@@ -108,7 +108,7 @@ pub enum Message {
         span: Range<usize>,
         insert: String,
     },
-    /// 源码视图整篇替换：textarea 里的就是 Markdown 源文本本身，整篇写回内核。
+    /// 源码视图整篇替换：整篇源码文本直接写回内核。
     /// 与 `Edit` 一样是一次事务（进撤销栈），但替换区间恒为整篇、光标落在文末。
     ReplaceSource {
         text: String,
@@ -146,11 +146,11 @@ pub enum Message {
     SaveTo {
         path: PathBuf,
     },
-    /// byte offset（Markdown / DOM 语义）
+    /// byte offset（Markdown 源码字节语义）
     Click {
         byte_offset: usize,
     },
-    /// 全局停靠点序号。前端已持有「停靠点 → 像素」映射，点击/拖动直接报停靠点，
+    /// 全局停靠点序号。渲染层已持有「停靠点 → 像素」映射，点击/拖动直接报停靠点，
     /// 省掉一次 byte → 停靠点的吸附。
     SetCaret {
         stop: usize,
@@ -246,7 +246,7 @@ pub enum Effect {
     /// 全量重绘。只在结构可能整体变化时发出（切换模式、重载、撤销）。
     Render,
     /// 增量重绘：用 `patch.html` 替换第 `patch.replace` 段块节点。
-    /// 编辑一律走增量，前端拿到它就不必重建整页。
+    /// 编辑一律走增量，渲染层拿到它就不必重建整页。
     Patch {
         revision: u64,
         patch: Patch,
@@ -263,11 +263,11 @@ pub enum Effect {
         message: String,
     },
     MoveCursor {
-        /// 光标所在的全局停靠点序号。前端用它找 `data-b` / `data-a` 节点定像素。
+        /// 光标所在的全局停靠点序号。渲染层据此定位光标像素。
         stop: usize,
         char_offset: usize,
         block: Option<usize>,
-        /// 块内视觉列。前端据此对齐 caret 的 x 坐标，不必自己数隐藏标记。
+        /// 块内视觉列。渲染层据此对齐 caret 的 x 坐标，不必自己数隐藏标记。
         visual: Option<usize>,
     },
     /// 选区已吸附到可见文本，`byte` 可直接用于按块切高亮。
@@ -278,7 +278,7 @@ pub enum Effect {
     /// 把这段文本交给系统剪贴板。
     ///
     /// 内核不碰剪贴板（那是宿主的能力），只负责算出「该是什么文本」：
-    /// 视图里带着折叠标记，前端按 DOM 拼出来的东西不等于源码，复制必须走内核。
+    /// 视图里带着折叠标记，按渲染结果拼出来的文本不等于源码，复制必须走内核。
     Clipboard {
         text: String,
     },
@@ -488,7 +488,7 @@ impl AppState {
             Message::MoveCaret { delta, extend } => self.move_caret(delta, extend),
             Message::CompositionStart => {
                 self.composing = true;
-                // 不重绘：preedit 交给浏览器自己渲染，内核此时不得插手 DOM
+                // 不重绘：preedit 由输入法 / 渲染层自行呈现，内核此时不改文档
                 Vec::new()
             }
             Message::CompositionCommit { text } => {
@@ -4642,7 +4642,7 @@ mod tests {
         let mut app = open(&mut files, src);
         click(&mut app, &files, 9);
         let effects = app.update(Message::Indent { outdent: false }, &files);
-        assert!(effects.is_empty(), "表格里的 Tab 由前端分流成跨格");
+        assert!(effects.is_empty(), "表格里的 Tab 由宿主分流成跨格");
         assert_eq!(app.document.text(), src);
     }
 

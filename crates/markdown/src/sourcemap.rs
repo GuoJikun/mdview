@@ -25,7 +25,7 @@ impl SourceMap {
         Self { entries }
     }
 
-    /// 由 DOM 的 data-byte-start + 点击位置得到 byte offset，再反查所属块。
+    /// 由点击位置对应的源码 byte offset（预览页取自 `data-byte-start`）反查所属块。
     pub fn block_at_byte(&self, byte: usize) -> Option<BlockId> {
         let index = self.entries.partition_point(|(range, _)| range.end <= byte);
         self.entries

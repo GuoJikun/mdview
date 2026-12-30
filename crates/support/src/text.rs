@@ -23,7 +23,7 @@ pub enum TextEncoding {
 }
 
 impl TextEncoding {
-    /// 给前端与日志用的短标识（也是 `Snapshot.encoding` 的值）。
+    /// 给调用方与日志用的短标识。
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Utf8 => "utf-8",

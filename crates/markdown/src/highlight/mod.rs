@@ -22,7 +22,7 @@ mod lexer;
 #[cfg(test)]
 mod tests;
 
-/// 片段语义。渲染层把它翻译成 CSS class（见 [`TokenKind::class`]）。
+/// 片段语义。渲染层按它着色，HTML 投影可用 [`TokenKind::class`] 映射为 CSS class。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenKind {
     Comment,
@@ -48,7 +48,7 @@ pub enum TokenKind {
 }
 
 impl TokenKind {
-    /// CSS class 名。桌面端 `app.css` 与 CLI 验证页的样式都按这套命名。
+    /// CSS class 名。HTML 投影与 CLI 验证页的样式都按这套命名。
     pub fn class(self) -> &'static str {
         match self {
             TokenKind::Comment => "tk-comment",

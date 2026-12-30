@@ -206,7 +206,7 @@ impl FileStore for InMemoryFileStore {
     }
 }
 
-/// UI 侧的渲染出口。Tauri 适配层把它转成 IPC 消息，egui 适配层直接绘制。
+/// UI 侧的渲染出口。宿主渲染适配器消费它来刷新界面（例如直接输出页面内容或转成自绘场景）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenderFrame {
     pub revision: u64,

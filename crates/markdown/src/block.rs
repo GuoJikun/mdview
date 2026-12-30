@@ -154,8 +154,8 @@ pub struct TableRow {
 
 /// 表格的结构化投影：列对齐 + 逐行逐格的源码区间。
 ///
-/// 不参与文本编辑本身，编辑永远只改源码字节；它让前端能把线性停靠点表
-/// 铺成真正的 `<table>` 网格，并让内核支持 Tab 跨格、行列增删。
+/// 不参与文本编辑本身，编辑永远只改源码字节；它让渲染层能把线性停靠点表
+/// 铺成真正的网格，并让内核支持 Tab 跨格、行列增删。
 #[derive(Debug, Clone)]
 pub struct TableGrid {
     pub alignment: Vec<ColumnAlign>,

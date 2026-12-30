@@ -1,4 +1,4 @@
-//! mdview 的明暗主题色板（取自 src/styles/app.css）。
+//! mdview 的明暗主题色板。
 
 #[derive(Clone, Copy, Debug)]
 pub struct Rgba {

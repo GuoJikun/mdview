@@ -23,7 +23,7 @@ use crate::highlight::language_word;
 use crate::layout::DocumentLayout;
 use crate::project::MarkdownParser;
 
-/// 投影页里图片可以直接用 URL；编辑态则先挂透明像素，等前端装载本地文件。
+/// 投影页里图片可以直接用 URL；编辑态则先挂透明像素，等桌面端装载本地文件。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ImageMode {
     Direct,
@@ -59,7 +59,7 @@ pub fn preview_html(src: &str) -> String {
 
 /// 单个块的 HTML 帧。
 ///
-/// `base` / `end` 是该块首尾停靠点的**全局**序号：前端替换节点后不必重新编号，
+/// `base` / `end` 是该块首尾停靠点的**全局**序号：调用方替换节点后不必重新编号，
 /// 因为紧随其后的块会因序号变化而一并被替换（见 [`diff_frames`]）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockFrame {
@@ -509,7 +509,7 @@ fn write_segment(
                 extra if extra.is_empty() => String::new(),
                 extra => format!(" {extra}"),
             };
-            // 链接字符带上目标地址：URL 在投影里是折叠的（`.mk`），前端拿不到
+            // 链接字符带上目标地址：URL 在投影里是折叠的（`.mk`），页面脚本拿不到
             // 它就无从知道该打开哪里。**每个字符各挂一份**——点击命中的是单个
             // 字符元素，它和同链接的其它字符是平级兄弟，`closest` 只向上找，
             // 挂在一处、指望邻居读到是不成立的。
@@ -519,7 +519,7 @@ fn write_segment(
                 }
                 _ => String::new(),
             };
-            // 脚注引用的每个字符带编号与 byte（同链接一样逐字符挂），前端据此
+            // 脚注引用的每个字符带编号与 byte（同链接一样逐字符挂），页面据此
             // Ctrl/Cmd+Click 跳到 `#fnN`；byte 让多处引用各有唯一锚点供回链定位。
             let fnref = match span.kind {
                 SpanKind::FootnoteReference { number, .. } => {
@@ -687,7 +687,7 @@ mod grid_tests {
         assert!(html.contains("class=\"cell ac\""), "居中");
         assert!(html.contains("class=\"cell ar\""), "右对齐");
 
-        // 渲染前是线性停靠点表，渲染后一个都不能丢，否则前端定位不到光标
+        // 渲染前是线性停靠点表，渲染后一个都不能丢，否则页面定位不到光标
         for stop in frame.base..=frame.end {
             assert!(
                 html.contains(&format!("data-b=\"{stop}\"")),
@@ -732,7 +732,7 @@ body {
   background: #f6f8fa; border: 1px solid #eaecef; border-radius: 6px;
   padding: .9em 1em; overflow-x: auto;
 }
-/* 代码块语言标签：与桌面端 app.css 同一套做法，伪元素不参与停靠点。 */
+/* 代码块语言标签：伪元素不参与停靠点。 */
 #doc .kind-codeblock[data-lang]::after {
   content: attr(data-lang);
   position: absolute; top: .45em; right: .75em;
@@ -753,7 +753,7 @@ body {
 #doc .li[data-m]::before { content: attr(data-m); left: auto; right: calc(100% + .35em); }
 #doc .li:has(.atom.task)::before { content: none; }
 #doc .li:has(.atom.task) { padding-left: .1em; }
-/* 嵌套列表层级：与桌面端 app.css 保持一致 */
+/* 嵌套列表层级 */
 #doc .li[data-depth="1"] { margin-left: 1.5em; }
 #doc .li[data-depth="2"] { margin-left: 3em; }
 #doc .li[data-depth="3"] { margin-left: 4.5em; }
@@ -803,7 +803,7 @@ body {
   color: #8250df; background: #f6f8fa; border-radius: 3px;
 }
 #doc .md { display: block; text-align: center; padding: .25em 0; margin: .3em 0; }
-/* 代码块语法着色（与桌面端 app.css 同一套 class） */
+/* 代码块语法着色 */
 #doc .tk-comment { color: #6e7781; font-style: italic; }
 #doc .tk-keyword { color: #cf222e; }
 #doc .tk-type { color: #953800; }
@@ -1295,7 +1295,7 @@ mod tests {
 
     #[test]
     fn link_chars_carry_their_target() {
-        // URL 在投影里是折叠的，字符必须自带目标地址——前端没有它就无从知道
+        // URL 在投影里是折叠的，字符必须自带目标地址——页面没有它就无从知道
         // 该打开哪里。链接里的**每个字符各挂一份**：点击命中的是单个字符元素，
         // 它和同链接的其它字符是平级兄弟，`closest` 只向上找，读不到邻居。
         let html: String = frames_of("[示例](https://example.com/a?b=1)\n")
