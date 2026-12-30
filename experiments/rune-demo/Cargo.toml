@@ -15,6 +15,7 @@ exclude = ["vendor"]
 rune = { git = "https://github.com/anomalyco/rune", rev = "69838344718e28d85cd114b9b295ff3e97c401f1" }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "69838344718e28d85cd114b9b295ff3e97c401f1", default-features = false, features = ["markdown", "syntax"] }
 encoding_rs = "0.8"
+regex = "1"
 
 [profile.dev]
 debug = 0
