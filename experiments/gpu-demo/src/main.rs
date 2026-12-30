@@ -3454,6 +3454,8 @@ struct WindowApp {
     should_exit: bool,
     last_title_click: Option<Instant>,
     initial_file: Option<PathBuf>,
+    scene_cache: Option<Scene>,
+    needs_repaint: bool,
 }
 
 impl WindowApp {
@@ -3468,6 +3470,8 @@ impl WindowApp {
             should_exit: false,
             last_title_click: None,
             initial_file,
+            scene_cache: None,
+            needs_repaint: true,
         }
     }
 
@@ -3477,23 +3481,41 @@ impl WindowApp {
         }
     }
 
+    /// 状态变化：标记需要重新排版 / 重画场景
+    fn invalidate(&mut self) {
+        self.needs_repaint = true;
+        self.request_redraw();
+    }
+
     fn redraw(&mut self) {
-        let (Some(window), Some(gpu)) = (self.window.clone(), self.gpu.as_mut()) else {
+        let Some(window) = self.window.clone() else {
             return;
         };
-        let fs = &mut gpu.gpu.font_system;
-        self.state.rebuild_layout(fs);
-        if self.state.scroll_to_caret {
-            ensure_caret_visible(&mut self.state);
-            self.state.scroll_to_caret = false;
-        }
-        let (scene, hits) = paint_scene(&self.state, fs);
-        self.state.hits = hits;
-        if let Err(e) = gpu.render(&scene) {
+        let rebuilt = if self.needs_repaint || self.scene_cache.is_none() {
+            let Some(gpu) = self.gpu.as_mut() else { return };
+            let fs = &mut gpu.gpu.font_system;
+            self.state.rebuild_layout(fs);
+            if self.state.scroll_to_caret {
+                ensure_caret_visible(&mut self.state);
+                self.state.scroll_to_caret = false;
+            }
+            let (scene, hits) = paint_scene(&self.state, fs);
+            self.state.hits = hits;
+            self.scene_cache = Some(scene);
+            self.needs_repaint = false;
+            true
+        } else {
+            false
+        };
+        let Some(scene) = self.scene_cache.as_ref() else {
+            return;
+        };
+        let Some(gpu) = self.gpu.as_mut() else {
+            return;
+        };
+        if let Err(e) = gpu.render(scene, rebuilt) {
             if e == "surface lost" {
-                if let Some(new_gpu) = Some(create_window_gpu(window.clone())) {
-                    self.gpu = Some(new_gpu);
-                }
+                self.gpu = Some(create_window_gpu(window.clone()));
             }
             return;
         }
@@ -4237,6 +4259,7 @@ impl ApplicationHandler for WindowApp {
         let gpu = create_window_gpu(window.clone());
         self.gpu = Some(gpu);
         self.window = Some(window);
+        self.needs_repaint = true;
         self.request_redraw();
     }
 
@@ -4258,7 +4281,7 @@ impl ApplicationHandler for WindowApp {
                 if let Some(gpu) = &mut self.gpu {
                     gpu.resize(size.width, size.height);
                 }
-                window.request_redraw();
+                self.invalidate();
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 let scale = scale_factor as f32;
@@ -4268,11 +4291,11 @@ impl ApplicationHandler for WindowApp {
                 if let Some(gpu) = &mut self.gpu {
                     gpu.resize(size.width, size.height);
                 }
-                window.request_redraw();
+                self.invalidate();
             }
             WindowEvent::ThemeChanged(theme) => {
                 self.state.system_dark = theme == winit::window::Theme::Dark;
-                window.request_redraw();
+                self.invalidate();
             }
             WindowEvent::ModifiersChanged(m) => {
                 self.modifiers = m.state();
@@ -4291,7 +4314,7 @@ impl ApplicationHandler for WindowApp {
                             doc.clamp();
                         }
                     }
-                    window.request_redraw();
+                    self.invalidate();
                 }
                 self.update_cursor_icon(&window);
             }
@@ -4302,8 +4325,20 @@ impl ApplicationHandler for WindowApp {
                 match state {
                     ElementState::Pressed => {
                         let p = self.cursor;
+                        // 空白标题栏区域开始拖动窗口：内容没有变化，不触发重新排版 / 重传 GPU 缓冲
+                        let on_title_drag_area = p.1 < TITLE_H
+                            && self.state.dialog.is_none()
+                            && self.state.menu_open.is_none()
+                            && !self.state.hits.tb_min.hit(p)
+                            && !self.state.hits.tb_max.hit(p)
+                            && !self.state.hits.tb_close.hit(p)
+                            && !self.state.hits.menu_buttons.iter().any(|(_, r)| r.hit(p));
                         self.handle_mouse_press(&window, p);
-                        window.request_redraw();
+                        if on_title_drag_area {
+                            // drag_window 已交给系统；不要因为一次重绘阻塞拖动
+                        } else {
+                            self.invalidate();
+                        }
                     }
                     ElementState::Released => {
                         self.state.mouse_selecting = false;
@@ -4313,17 +4348,17 @@ impl ApplicationHandler for WindowApp {
             WindowEvent::MouseWheel { delta, .. } => {
                 let p = self.cursor;
                 self.handle_wheel(delta, p);
-                window.request_redraw();
+                self.invalidate();
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state == ElementState::Pressed {
                     self.handle_key(&event);
-                    window.request_redraw();
+                    self.invalidate();
                 }
             }
             WindowEvent::Ime(ime) => {
                 self.handle_ime(ime);
-                window.request_redraw();
+                self.invalidate();
             }
             WindowEvent::RedrawRequested => {
                 self.redraw();

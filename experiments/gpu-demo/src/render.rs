@@ -470,6 +470,7 @@ pub struct WindowGpu {
     pub gpu: Gpu,
     pub surface: wgpu::Surface<'static>,
     pub config: wgpu::SurfaceConfiguration,
+    prepared: bool,
 }
 
 pub fn create_window_gpu(window: Arc<Window>) -> WindowGpu {
@@ -513,6 +514,7 @@ pub fn create_window_gpu(window: Arc<Window>) -> WindowGpu {
         gpu,
         surface,
         config,
+        prepared: false,
     }
 }
 
@@ -524,9 +526,12 @@ impl WindowGpu {
         self.config.width = width;
         self.config.height = height;
         self.surface.configure(&self.gpu.device, &self.config);
+        self.prepared = false;
     }
 
-    pub fn render(&mut self, scene: &Scene) -> Result<(), String> {
+    /// `scene_dirty` 为 false 时复用上一帧已经上传好的实例/字形顶点（拖动窗口期间
+    /// Windows 会触发重绘，但场景内容没有变化，不必重新排版和重传）。
+    pub fn render(&mut self, scene: &Scene, scene_dirty: bool) -> Result<(), String> {
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) => frame,
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
@@ -547,7 +552,14 @@ impl WindowGpu {
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        self.gpu.prepare(scene, scene.clear, false);
+        let phys_w = (scene.width * scene.scale).round().max(1.0) as u32;
+        let phys_h = (scene.height * scene.scale).round().max(1.0) as u32;
+        let resolution_changed = self.gpu.resolution != (phys_w, phys_h);
+        let prepared_now = scene_dirty || !self.prepared || resolution_changed;
+        if prepared_now {
+            self.gpu.prepare(scene, scene.clear, false);
+            self.prepared = true;
+        }
         let mut encoder = self
             .gpu
             .device
@@ -580,7 +592,9 @@ impl WindowGpu {
         }
         self.gpu.queue.submit(Some(encoder.finish()));
         self.gpu.queue.present(frame);
-        self.gpu.end_frame();
+        if prepared_now {
+            self.gpu.end_frame();
+        }
         Ok(())
     }
 }
