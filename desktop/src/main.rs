@@ -14,8 +14,8 @@ mod doc;
 mod edit;
 mod images;
 mod persist;
+mod plugins;
 mod render;
-mod single_instance;
 mod span_layout;
 mod theme;
 mod workspace;
@@ -7646,14 +7646,14 @@ struct App {
     config_dir: PathBuf,
     spawn_count: u32,
     /// 持有单实例文件锁直到进程退出（drop 时释放）。
-    _single: Option<single_instance::Primary>,
+    _single: Option<plugins::single_instance::Primary>,
 }
 
 impl App {
     fn new(
         proxy: EventLoopProxy<AppEvent>,
         initial_file: Option<PathBuf>,
-        primary: single_instance::Primary,
+        primary: plugins::single_instance::Primary,
         config_dir: PathBuf,
     ) -> Self {
         Self {
@@ -7830,7 +7830,7 @@ impl ApplicationHandler<AppEvent> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        for request in single_instance::take_requests(&self.config_dir) {
+        for request in plugins::single_instance::take_requests(&self.config_dir) {
             match request {
                 Some(path) => self.spawn_window(event_loop, Some(path), false),
                 None => self.focus_active(),
@@ -7869,13 +7869,13 @@ impl ApplicationHandler<AppEvent> for App {
 
 fn run_application(initial_file: Option<PathBuf>) -> Result<(), String> {
     let config_dir = persist::config_dir();
-    let primary = match single_instance::acquire(&config_dir).map_err(|e| e.to_string())? {
+    let primary = match plugins::single_instance::acquire(&config_dir).map_err(|e| e.to_string())? {
         Some(primary) => primary,
         None => {
             // 已有实例在运行：把绝对路径发给它，后启动的进程直接退出。
             // 路径必须按本进程的工作目录转绝对，否则主进程会按自己的 cwd 解析。
             let abs = initial_file.map(|p| std::path::absolute(&p).unwrap_or(p));
-            single_instance::send_request(&config_dir, abs.as_deref())
+            plugins::single_instance::send_request(&config_dir, abs.as_deref())
                 .map_err(|e| e.to_string())?;
             return Ok(());
         }
@@ -8671,19 +8671,20 @@ fn run_selftest() -> Result<(), String> {
             return Err("window geometry persistence failed".into());
         }
         let inst_dir = tmp.join("instance");
-        let primary = single_instance::acquire(&inst_dir)
+        let primary = plugins::single_instance::acquire(&inst_dir)
             .map_err(|e| e.to_string())?
             .ok_or("first instance should acquire lock")?;
-        if single_instance::acquire(&inst_dir)
+        if plugins::single_instance::acquire(&inst_dir)
             .map_err(|e| e.to_string())?
             .is_some()
         {
             return Err("second instance should be blocked by lock".into());
         }
         let fpath = tmp.join("second.md");
-        single_instance::send_request(&inst_dir, Some(&fpath)).map_err(|e| e.to_string())?;
-        single_instance::send_request(&inst_dir, None).map_err(|e| e.to_string())?;
-        let reqs = single_instance::take_requests(&inst_dir);
+        plugins::single_instance::send_request(&inst_dir, Some(&fpath))
+            .map_err(|e| e.to_string())?;
+        plugins::single_instance::send_request(&inst_dir, None).map_err(|e| e.to_string())?;
+        let reqs = plugins::single_instance::take_requests(&inst_dir);
         if reqs.len() != 2
             || !reqs.iter().any(|r| r.as_deref() == Some(fpath.as_path()))
             || !reqs.iter().any(|r| r.is_none())
@@ -8691,17 +8692,17 @@ fn run_selftest() -> Result<(), String> {
             return Err(format!("single instance requests wrong: {reqs:?}").into());
         }
         drop(primary);
-        let primary2 = single_instance::acquire(&inst_dir)
+        let primary2 = plugins::single_instance::acquire(&inst_dir)
             .map_err(|e| e.to_string())?
             .ok_or("lock should be reacquirable after drop")?;
         drop(primary2);
         let req_dir = inst_dir.join("instance-requests");
         std::fs::create_dir_all(&req_dir).map_err(|e| e.to_string())?;
         std::fs::write(req_dir.join("stale.req"), "stale").map_err(|e| e.to_string())?;
-        let primary3 = single_instance::acquire(&inst_dir)
+        let primary3 = plugins::single_instance::acquire(&inst_dir)
             .map_err(|e| e.to_string())?
             .ok_or("third acquire failed")?;
-        if !single_instance::take_requests(&inst_dir).is_empty() {
+        if !plugins::single_instance::take_requests(&inst_dir).is_empty() {
             return Err("stale requests should be cleared on acquire".into());
         }
         drop(primary3);
