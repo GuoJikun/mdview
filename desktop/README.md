@@ -34,7 +34,7 @@
   - 标题字号层级、粗体 / 斜体 / 删除线 / 行内代码 / 链接
   - 列表项目符号、有序编号、任务列表复选框、嵌套缩进
   - 引用左侧竖线与弱化文字
-  - 代码块等宽字体 + 背景 + 语言标签 + **轻量语法着色**（关键字 / 字符串 / 注释 / 数字，覆盖 Rust、JS/TS、Python、Go、C 系、Java/Kotlin/C#/Swift、Shell、SQL、JSON、YAML/TOML、HTML/CSS、Lua、Ruby 系、diff 等）
+  - 代码块等宽字体 + 背景 + 语言标签 + **轻量语法着色**（完整 15 类 token 的 GitHub 浅 / 深色配色：注释斜体、宏加粗、diff 增删行带底色，覆盖 Rust、JS/TS、Python、Go、C 系、Java/Kotlin/C#/Swift、Shell、SQL、JSON、YAML/TOML、HTML/CSS、Lua、Ruby 系、diff 等）
   - GFM 表格真实网格（表头底色、单元格边框、行内格式、按 `:---:` / `---:` 应用列对齐）
   - 独立成段的图片按真实文件像素渲染（`image` 解码 + GPU 纹理管线，PNG / JPEG / GIF / WebP；相对路径限制在文档所在目录内，文件改动后自动重新解码；按正文宽度等比缩放，不放大超过原尺寸）。图片块在所见即所得里是**原子**：光标进入时仍显示图片并画聚焦描边（不展开源码），Backspace / Delete 整段删除图片，方向键跳到前后块，插入其它按键不写进隐藏源码；改路径 / alt 到源码视图（`Ctrl+3`）
   - 分隔线

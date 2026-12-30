@@ -12,7 +12,7 @@
 - **查找替换**：`Ctrl+F` / `Ctrl+H`，支持区分大小写、全词、正则、保留大小写与只在选区内查找；正则替换支持 `$1` 捕获组，全部命中高亮，`Enter` / `Shift+Enter` 前后跳。
 - **中文输入法**：`winit` IME 事件承接预编辑串，候选窗跟随光标，组合提交整段作为一次事务写入；组合期间挂起重解析与重绘。
 - **表格**：GFM 表格渲染为真实网格并应用列对齐；表格内 `Tab` 跨格，状态栏工具条可增删行列、按当前列升序 / 降序排序（表头与分隔行不动，一步撤销）。`Tab` / `Shift+Tab` 同时负责列表层级的缩进与反缩进。
-- **代码高亮**：围栏代码块按语言着色，覆盖 47 种语言与格式（Rust / JS / TS / Python / Go / C / C++ / Java / Kotlin / C# / Swift / PHP / Ruby / Lua / PowerShell / SQL / HTML / CSS / Shell / YAML / TOML / Dockerfile / Makefile / Nginx / diff 等）；编辑态与阅读态共用同一套 token 与停靠点。
+- **代码高亮**：围栏代码块按语言着色，覆盖 47 种语言与格式（Rust / JS / TS / Python / Go / C / C++ / Java / Kotlin / C# / Swift / PHP / Ruby / Lua / PowerShell / SQL / HTML / CSS / Shell / YAML / TOML / Dockerfile / Makefile / Nginx / diff 等）；完整 15 类 token 采用 GitHub 浅 / 深色配色，注释斜体、宏加粗、diff 增删行带底色；编辑态与阅读态共用同一套 token 与停靠点。
 - **编码与行尾**：UTF-8（含 BOM）与 GBK / GB18030 都能打开；内核统一 UTF-8，保存按原编码写回。CRLF 文档打开时显示为 LF，保存时仍写回 CRLF。
 - **工作区**：`Ctrl+Shift+O` 或直接拖入文件夹打开工作区，侧栏懒加载目录树：只列子目录与 `.md` / `.markdown` / `.txt`，跳过隐藏项与 `node_modules` / `target` / `dist` 等工程目录，目录在前文件在后。支持行内新建文件（自动补 `.md`）/ 文件夹、重命名（同步改绑已打开标签与最近打开）、删除确认（有未保存改动的打开文件先拦截）、在资源管理器中显示、刷新与收起，上次的工作区会记住。顶部搜索框支持全工作区全文搜索与 `Aa` 大小写开关，结果显示 `文件名:行号` 与预览，点击打开并跳到命中位置。
 - **大纲侧栏**：按标题在排版后的真实位置随滚动同步高亮并自动滚动可见项，点击跳转到对应标题。

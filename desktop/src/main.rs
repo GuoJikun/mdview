@@ -2676,6 +2676,37 @@ fn paint_scene(s: &State, fs: &mut FontSystem) -> (Scene, UiHits) {
                             [base_x, base_y, t.width.max(10.0), t.height.max(10.0)],
                             doc_clip,
                         ) {
+                            // 语法高亮底色（diff 的新增 / 删除行），画在选区与文字之下
+                            if !t.bgs.is_empty() {
+                                for run in buf.layout_runs() {
+                                    let line_start =
+                                        t.line_starts.get(run.line_i).copied().unwrap_or(0);
+                                    let gy = base_y + run.line_top;
+                                    if gy + run.line_height < doc_clip[1]
+                                        || gy > doc_clip[1] + doc_clip[3]
+                                    {
+                                        continue;
+                                    }
+                                    for gph in run.glyphs {
+                                        let ds = line_start + gph.start;
+                                        let de = line_start + gph.end;
+                                        let Some((_, bg)) =
+                                            t.bgs.iter().find(|(r, _)| ds < r.end && de > r.start)
+                                        else {
+                                            continue;
+                                        };
+                                        let rect = [
+                                            base_x + gph.x,
+                                            gy,
+                                            gph.w.max(1.0),
+                                            run.line_height.max(4.0),
+                                        ];
+                                        push_clipped_rrect(
+                                            &mut p, LAYER_BASE, rect, doc_clip, 0.0, *bg,
+                                        );
+                                    }
+                                }
+                            }
                             // 选区/查找高亮
                             if !sel.is_empty() || !find_ranges.is_empty() {
                                 for run in buf.layout_runs() {

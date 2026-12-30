@@ -11,6 +11,8 @@ use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use std::ops::Range;
 use std::path::PathBuf;
 
+use crate::theme::Rgba;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum BlockKind {
     Paragraph,
@@ -503,6 +505,8 @@ pub struct LaidText {
     pub height: f32,
     pub map: Vec<MapSeg>,
     pub line_starts: Vec<usize>,
+    /// 语法高亮中带底色的片段（display byte 区间，如 diff 的新增 / 删除行）。
+    pub bgs: Vec<(Range<usize>, Rgba)>,
     pub line_height: f32,
 }
 

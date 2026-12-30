@@ -30,6 +30,7 @@ pub struct Config<'a> {
 #[derive(Clone, Copy, Default, PartialEq)]
 struct TStyle {
     bold: bool,
+    semibold: bool,
     italic: bool,
     strike: bool,
     code: bool,
@@ -56,11 +57,19 @@ struct ISeg {
     color: Option<Rgba>,
 }
 
+#[derive(Clone, Copy)]
+struct TokenPaint {
+    color: Rgba,
+    italic: bool,
+    semibold: bool,
+    bg: Option<Rgba>,
+}
+
 struct InlineOut {
     text: String,
     map: Vec<MapSeg>,
     segs: Vec<ISeg>,
-    colors: Vec<(Range<usize>, Rgba)>,
+    paints: Vec<(Range<usize>, TokenPaint)>,
 }
 
 impl InlineOut {
@@ -69,8 +78,15 @@ impl InlineOut {
             text: String::new(),
             map: Vec::new(),
             segs: Vec::new(),
-            colors: Vec::new(),
+            paints: Vec::new(),
         }
+    }
+
+    fn bgs(&self) -> Vec<(Range<usize>, Rgba)> {
+        self.paints
+            .iter()
+            .filter_map(|(range, paint)| paint.bg.map(|bg| (range.clone(), bg)))
+            .collect()
     }
 
     fn push_whole(&mut self, text: &str, src: Range<usize>, style: TStyle, color: Option<Rgba>) {
@@ -138,6 +154,7 @@ fn span_style(span: &Span) -> TStyle {
     let s: &MdStyle = &span.style;
     TStyle {
         bold: s.strong,
+        semibold: false,
         italic: s.emphasis,
         strike: s.strikethrough,
         code: s.code || matches!(span.kind, SpanKind::Code | SpanKind::Math { .. }),
@@ -191,19 +208,41 @@ fn build_inline(src: &str, spans: &[&Span], pal: &Palette) -> InlineOut {
     out
 }
 
-fn token_color(kind: TokenKind, pal: &Palette) -> Rgba {
+fn token_paint(kind: TokenKind, pal: &Palette) -> TokenPaint {
+    let paint = |color: Rgba| TokenPaint {
+        color,
+        italic: false,
+        semibold: false,
+        bg: None,
+    };
     match kind {
-        TokenKind::Comment => pal.syn_comment,
-        TokenKind::Keyword
-        | TokenKind::Type
-        | TokenKind::Tag
-        | TokenKind::Attribute
-        | TokenKind::Macro
-        | TokenKind::Annotation
-        | TokenKind::Deleted => pal.syn_keyword,
-        TokenKind::String | TokenKind::Literal | TokenKind::Inserted => pal.syn_string,
-        TokenKind::Number => pal.syn_number,
-        TokenKind::Function | TokenKind::Variable | TokenKind::Operator => pal.fg,
+        TokenKind::Comment => TokenPaint {
+            italic: true,
+            ..paint(pal.syn_comment)
+        },
+        TokenKind::Keyword => paint(pal.syn_keyword),
+        TokenKind::Type => paint(pal.syn_type),
+        TokenKind::Literal => paint(pal.syn_literal),
+        TokenKind::String => paint(pal.syn_string),
+        TokenKind::Number => paint(pal.syn_number),
+        TokenKind::Function => paint(pal.syn_function),
+        TokenKind::Variable => paint(pal.syn_variable),
+        TokenKind::Tag => paint(pal.syn_tag),
+        TokenKind::Attribute => paint(pal.syn_attribute),
+        TokenKind::Macro => TokenPaint {
+            semibold: true,
+            ..paint(pal.syn_macro)
+        },
+        TokenKind::Annotation => paint(pal.syn_annotation),
+        TokenKind::Operator => paint(pal.syn_operator),
+        TokenKind::Inserted => TokenPaint {
+            bg: Some(pal.syn_inserted_bg),
+            ..paint(pal.syn_inserted)
+        },
+        TokenKind::Deleted => TokenPaint {
+            bg: Some(pal.syn_deleted_bg),
+            ..paint(pal.syn_deleted)
+        },
     }
 }
 
@@ -217,8 +256,8 @@ fn apply_code_colors(out: &mut InlineOut, block: &MdBlock, pal: &Palette) {
             .iter()
             .find(|t| t.byte.start <= m.src_start && m.src_start < t.byte.end)
         {
-            out.colors
-                .push((m.disp_start..m.disp_end, token_color(tok.kind, pal)));
+            out.paints
+                .push((m.disp_start..m.disp_end, token_paint(tok.kind, pal)));
         }
     }
 }
@@ -255,6 +294,8 @@ fn attrs_for(
         })
         .weight(if style.bold {
             Weight::BOLD
+        } else if style.semibold {
+            Weight::SEMIBOLD
         } else {
             base.weight
         })
@@ -298,7 +339,7 @@ fn make_buffer(
             bounds.push(seg.range.start.min(len));
             bounds.push(seg.range.end.min(len));
         }
-        for (r, _) in &inline.colors {
+        for (r, _) in &inline.paints {
             bounds.push(r.start.min(len));
             bounds.push(r.end.min(len));
         }
@@ -310,24 +351,21 @@ fn make_buffer(
             if a >= b {
                 continue;
             }
-            let style = inline
+            let seg = inline
                 .segs
                 .iter()
-                .find(|s| s.range.start <= a && b <= s.range.end)
-                .map(|s| s.style)
-                .unwrap_or_default();
-            let color = inline
-                .segs
+                .find(|s| s.range.start <= a && b <= s.range.end);
+            let paint = inline
+                .paints
                 .iter()
-                .find(|s| s.range.start <= a && b <= s.range.end)
-                .and_then(|s| s.color)
-                .or_else(|| {
-                    inline
-                        .colors
-                        .iter()
-                        .find(|(r, _)| r.start <= a && b <= r.end)
-                        .map(|(_, c)| *c)
-                });
+                .find(|(r, _)| r.start <= a && b <= r.end)
+                .map(|(_, p)| *p);
+            let mut style = seg.map(|s| s.style).unwrap_or_default();
+            if let Some(p) = paint {
+                style.italic |= p.italic;
+                style.semibold |= p.semibold;
+            }
+            let color = seg.and_then(|s| s.color).or_else(|| paint.map(|p| p.color));
             if !inline.text.is_char_boundary(a) || !inline.text.is_char_boundary(b) {
                 continue;
             }
@@ -386,6 +424,7 @@ fn push_text_item(
     fallback_h: f32,
     map: Vec<MapSeg>,
     line_starts: Vec<usize>,
+    bgs: Vec<(Range<usize>, Rgba)>,
     _font_size: f32,
     line_height: f32,
 ) -> usize {
@@ -400,6 +439,7 @@ fn push_text_item(
         height,
         map,
         line_starts,
+        bgs,
         line_height,
     });
     idx
@@ -579,6 +619,7 @@ pub fn build_layout(
         inline.push_whole(src, 0..src.len(), TStyle::default(), None);
         let buf = make_buffer(fs, &inline, base, width, pal);
         let starts = line_starts_of(src);
+        let bgs = inline.bgs();
         let ti = push_text_item(
             &mut texts,
             &mut buffers,
@@ -589,6 +630,7 @@ pub fn build_layout(
             line_height,
             inline.map,
             starts,
+            bgs,
             13.0,
             line_height,
         );
@@ -786,6 +828,7 @@ pub fn build_layout(
                 }
                 let buf = make_buffer(fs, &inline, base_style, text_w, pal);
                 let starts = line_starts_of(&inline.text);
+                let bgs = inline.bgs();
                 let ti = push_text_item(
                     &mut texts,
                     &mut buffers,
@@ -796,6 +839,7 @@ pub fn build_layout(
                     base_style.line_height,
                     inline.map,
                     starts,
+                    bgs,
                     base_style.size,
                     base_style.line_height,
                 );
@@ -988,6 +1032,7 @@ fn render_table(
                     cell_lh,
                     cb.inline.map.clone(),
                     starts,
+                    cb.inline.bgs(),
                     size,
                     cell_lh,
                 );
@@ -1004,4 +1049,112 @@ fn render_table(
             header_rows,
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::hex;
+
+    fn rgb(c: Rgba) -> [f32; 3] {
+        let [r, g, b, _] = c.to_array();
+        [r, g, b]
+    }
+
+    fn assert_token(
+        kind: TokenKind,
+        light: u32,
+        dark: u32,
+        italic: bool,
+        semibold: bool,
+        bg: Option<(u32, u32)>,
+    ) {
+        let light_pal = Palette::new(false);
+        let dark_pal = Palette::new(true);
+        let lp = token_paint(kind, &light_pal);
+        let dp = token_paint(kind, &dark_pal);
+        assert_eq!(rgb(lp.color), rgb(hex(light)));
+        assert_eq!(rgb(dp.color), rgb(hex(dark)));
+        assert_eq!(lp.italic, italic);
+        assert_eq!(dp.italic, italic);
+        assert_eq!(lp.semibold, semibold);
+        assert_eq!(dp.semibold, semibold);
+        match bg {
+            Some((lb, db)) => {
+                assert_eq!(rgb(lp.bg.expect("light bg")), rgb(hex(lb)));
+                assert_eq!(rgb(dp.bg.expect("dark bg")), rgb(hex(db)));
+            }
+            None => {
+                assert!(lp.bg.is_none());
+                assert!(dp.bg.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn token_palette_matches_tauri_theme() {
+        assert_token(TokenKind::Comment, 0x6e7781, 0x8b949e, true, false, None);
+        assert_token(TokenKind::Keyword, 0xcf222e, 0xff7b72, false, false, None);
+        assert_token(TokenKind::Type, 0x953800, 0xffa657, false, false, None);
+        assert_token(TokenKind::Literal, 0x0550ae, 0x79c0ff, false, false, None);
+        assert_token(TokenKind::String, 0x0a3069, 0xa5d6ff, false, false, None);
+        assert_token(TokenKind::Number, 0x0550ae, 0x79c0ff, false, false, None);
+        assert_token(TokenKind::Function, 0x8250df, 0xd2a8ff, false, false, None);
+        assert_token(TokenKind::Variable, 0x953800, 0xffa657, false, false, None);
+        assert_token(TokenKind::Tag, 0x116329, 0x7ee787, false, false, None);
+        assert_token(TokenKind::Attribute, 0x0550ae, 0x79c0ff, false, false, None);
+        assert_token(TokenKind::Macro, 0x8250df, 0xd2a8ff, false, true, None);
+        assert_token(
+            TokenKind::Annotation,
+            0x0550ae,
+            0x79c0ff,
+            false,
+            false,
+            None,
+        );
+        assert_token(TokenKind::Operator, 0x57606a, 0xc9d1d9, false, false, None);
+        assert_token(
+            TokenKind::Inserted,
+            0x116329,
+            0x3fb950,
+            false,
+            false,
+            Some((0xe6ffec, 0x12261e)),
+        );
+        assert_token(
+            TokenKind::Deleted,
+            0xcf222e,
+            0xf85149,
+            false,
+            false,
+            Some((0xffebe9, 0x25171c)),
+        );
+    }
+
+    #[test]
+    fn diff_token_backgrounds_are_collected() {
+        let pal = Palette::new(false);
+        let mut inline = InlineOut::new();
+        inline.push_whole("+ new\n- old\n", 0..12, TStyle::default(), None);
+        inline.paints.push((
+            0..5,
+            TokenPaint {
+                bg: Some(pal.syn_inserted_bg),
+                ..token_paint(TokenKind::Inserted, &pal)
+            },
+        ));
+        inline.paints.push((
+            6..11,
+            TokenPaint {
+                bg: Some(pal.syn_deleted_bg),
+                ..token_paint(TokenKind::Deleted, &pal)
+            },
+        ));
+        let bgs = inline.bgs();
+        assert_eq!(bgs.len(), 2);
+        assert_eq!(bgs[0].0, 0..5);
+        assert_eq!(rgb(bgs[0].1), rgb(pal.syn_inserted_bg));
+        assert_eq!(bgs[1].0, 6..11);
+        assert_eq!(rgb(bgs[1].1), rgb(pal.syn_deleted_bg));
+    }
 }
