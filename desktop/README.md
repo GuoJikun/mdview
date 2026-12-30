@@ -1,6 +1,6 @@
-# mdview-gpu（路线 A：完全自绘窗口）
+# mdview-gpu（完全自绘 GPU 窗口）
 
-用 **winit 0.30 + wgpu 30 + cosmic-text 0.19 / glyphon 0.12** 完全自绘的 mdview 原生窗口，不依赖 Rune，也不嵌入 WebView。
+用 **winit 0.30 + wgpu 30 + cosmic-text 0.19 / glyphon 0.12** 完全自绘的 mdview 桌面端原生窗口，不依赖 Tauri、Rune，也不嵌入 WebView。
 
 ## 技术栈
 
@@ -8,7 +8,7 @@
 - GPU：`wgpu`（圆角矩形 SDF 实例化管线 + glyphon 文本管线）
 - 文本排版：`cosmic-text` / `glyphon`（字体回退、CJK、断行、字形图集）
 - 剪贴板：`arboard`；系统文件对话框：`rfd`
-- Markdown 解析：`pulldown-cmark`（块边界自己按行解析并保留源码 byte 区间）
+- Markdown 解析与状态机：复用工作区内核 `crates/markdown`（`pulldown-cmark` 整篇解析产出 `spans + hidden`）、`crates/app`（`AppState` / `Message`）、`crates/core`（`Document` / `Transaction`）
 
 ## 当前实现
 
@@ -19,17 +19,17 @@
 - 底部 29px 等宽状态栏（块 / 字数 / 停靠点 / 列 / 修订号 / 编码 / 提示）；光标在表格里时出现「行+ 行− 列+ 列− ↑ ↓」工具条
 - 右上角浮动查找替换栏（`Aa` / `ab` / `.*` / 保留大小写 / 仅选区；正则替换支持 `$1` 捕获组、`m` 多行语义）
 - 菜单弹层与二级子菜单（最近打开 / 主题）、偏好设置 / 快捷键 / 关于弹窗、通用确认框、Toast（约 3 秒自动收起）
-- 明暗主题（跟随系统 / 亮色 / 暗色，取自 `src/styles/app.css` 的色板）
+- 明暗主题（跟随系统 / 亮色 / 暗色，色板定义在 `desktop/src/theme.rs`）
 - 偏好设置：正文字体、字号、正文宽度、Tab 宽度、启动视图、自动保存；与主题、最近打开、工作区、窗口尺寸一起持久化到配置目录（`%APPDATA%\mdview` / macOS Application Support / `$XDG_CONFIG_HOME/mdview`）
 - 无头渲染：`--snap` 走离屏 wgpu 纹理，不创建窗口也能出 PNG
 
 ### 自研所见即所得编辑器（核心）
 
-对应 mdview 的「源码是唯一真值」模型，**直接复用工作区里的纯 Rust 内核 crate**（`core` / `markdown` / `app`），与 Tauri 版共用同一套字符级投影与停靠点表：
+遵循「源码是唯一真值」模型，**直接复用工作区里的纯 Rust 内核 crate**（`core` / `markdown` / `support` / `app`），使用同一套字符级投影与停靠点表：
 
 - 文本、撤销与状态机走 `app::AppState` / `core::Document`：rope 文本、`Transaction` 逆操作撤销、`Selection` 按全局停靠点索引；
 - 解析走 `markdown::parse`：整篇 `pulldown-cmark` 投影出每块的可见 `spans` 与被折叠的 `hidden` 区间；渲染层（`span_layout.rs`）按 `spans` 生成 cosmic-text Buffer 并维护逐字符的「显示 byte ↔ 源码 byte」映射；
-- **隐藏标记始终不进入显示文本**（`**`、`# `、`- `、表格竖线、代码围栏等），光标左右移动按停靠点 ±1 自动跨过被折叠的标记；同一视觉列可保留多个停靠点（标记内 / 文字前），语义与 Tauri 版一致；
+- **隐藏标记始终不进入显示文本**（`**`、`# `、`- `、表格竖线、代码围栏等），光标左右移动按停靠点 ±1 自动跨过被折叠的标记；同一视觉列可保留多个停靠点（标记内 / 文字前），语义与内核状态机一致；
 - 块造型：
   - 标题字号层级、粗体 / 斜体 / 删除线 / 行内代码 / 链接
   - 列表项目符号、有序编号、任务列表复选框、嵌套缩进
@@ -38,7 +38,7 @@
   - GFM 表格真实网格（表头底色、单元格边框、行内格式、按 `:---:` / `---:` 应用列对齐）
   - 独立成段的图片按真实文件像素渲染（`image` 解码 + GPU 纹理管线，PNG / JPEG / GIF / WebP；相对路径限制在文档所在目录内，文件改动后自动重新解码；按正文宽度等比缩放，不放大超过原尺寸）。图片块在所见即所得里是**原子**：光标进入时仍显示图片并画聚焦描边（不展开源码），Backspace / Delete 整段删除图片，方向键跳到前后块，插入其它按键不写进隐藏源码；改路径 / alt 到源码视图（`Ctrl+3`）
   - 分隔线
-- 编辑语义全部交给 `app` 的 `Message → update`（与 Tauri 版同源）：块类型感知回车（列表续号 / 引用延续 / 表格加行 / 空项退出）、退格/Delete 整对摘标记与容器收起、段末 Delete 接段、`Tab` / `Shift+Tab` 行级缩进与列表层级（普通段落宽度取偏好里的 Tab 宽度）、表格内 `Tab` 跨格、行内格式 `Ctrl+B/I/E` / `Ctrl+Shift+X`、插入图片/链接/块级元素、表格增删行列与排序；
+- 编辑语义全部交给 `app` 的 `Message → update`：块类型感知回车（列表续号 / 引用延续 / 表格加行 / 空项退出）、退格/Delete 整对摘标记与容器收起、段末 Delete 接段、`Tab` / `Shift+Tab` 行级缩进与列表层级（普通段落宽度取偏好里的 Tab 宽度）、表格内 `Tab` 跨格、行内格式 `Ctrl+B/I/E` / `Ctrl+Shift+X`、插入图片/链接/块级元素、表格增删行列与排序；
 - 渲染层（`span_layout.rs` + `doc.rs`）基于 cosmic-text 的 `Buffer / LayoutRun / LayoutGlyph` 从 `spans` 排版并维护逐字符映射（软换行按视觉行取字形区间）：
   - 点击：屏幕坐标 → glyph 命中 → 显示偏移 → 源码 byte → 交给内核 `Click` 吸附到最近停靠点；拖选 / Shift 扩选 / 双击选词走内核 `SetCaret` / `Select`；拖选到正文上下边缘自动滚动
   - 上下左右 / Home / End（按视觉行，软换行后不再跳到整段两端）/ PageUp / PageDown；上下移动保持期望列
@@ -52,6 +52,7 @@
 ### 文件、数据安全与快捷键
 
 - 打开文件 / 打开文件夹 / 保存 / 另存为 / 重新加载 / 关闭标签页 / 导出 HTML（自带样式单文件，相对路径图片就地内联为 data URL）
+- 工作区管理：懒加载目录树（只列 `.md` / `.markdown` / `.txt` 与子目录，过滤隐藏项与工程目录）、新建文件（自动补 `.md`）/ 文件夹、行内重命名（同步改绑已打开标签与最近列表）、删除确认（脏文档先拦截）、在资源管理器中显示、全工作区全文搜索（大小写开关、180ms 防抖、命中字节跳转）
 - UTF-8 / UTF-8 BOM / GB18030 读取；按原编码原子写入（临时文件 + rename）
 - 打开时把 CRLF / CR 规范化为 LF，保存时按原文件行尾写回（CRLF 文档仍保持 CRLF）
 - 拖放打开：拖入 `.md/.markdown/.txt` 文件或文件夹，正文区出现落点提示
@@ -62,11 +63,14 @@
 
 ## 运行
 
+在仓库根运行（workspace 的 `default-members` 就是 `desktop`）：
+
 ```bash
-cd desktop
 cargo run                         # 启动窗口（空文档）
 cargo run -- path/to/file.md      # 打开指定文件
 ```
+
+也可以进入 `desktop/` 后运行同样的命令。
 
 无头截图：
 
@@ -77,18 +81,18 @@ cargo run -- --size 900x600 --snap shot.png path/to/file.md   # 直接截某个�
 
 场景：`empty`、`demo`、`dark`、`reading`、`source`、`find`、`menu`、`submenu`、`tabs`、`workspace`、`settings`、`shortcuts`、`about`、`table`、`code`、`mid`、`low`。
 
-自检（命中测试 / 展开 / 编辑撤销 / 查找替换 / 源码布局 / 持久化 / 崩溃备份 / 外部修改 / 智能编辑 / 表格操作 / 链接识别 / 代码着色 / 图片布局与纹理像素采样 / 视觉行）：
+自检（命中测试 / 展开 / 编辑撤销 / 查找替换 / 源码布局 / 持久化 / 崩溃备份 / 外部修改 / 智能编辑 / 表格操作 / 链接识别 / 代码着色 / 图片布局与纹理像素采样 / 视觉行 / 工作区树与全文搜索）：
 
 ```bash
 cargo run -- --selftest
 ```
 
-## 已知边界（仍与 Tauri 版有差距）
+## 已知边界
 
 - 图片只对「独立成段的 `![alt](src)`」做像素渲染；段落中间、列表 / 表格单元格内的行内混排图片仍按 alt 文本显示；SVG 与远程 URL / data URL 不渲染（退回 alt 文本）；行内数学公式、脚注仍按普通文本处理（投影模型已产出 `SpanKind::Math` / `FootnoteReference` 与 `BlockKind::FootnoteDefinition`，后续只需补绘制）；
 - 工作区侧栏的目录行操作按钮以简洁文字（新 / 夹 / 改 / 显 / 删）呈现，没有 hover 提示与右键菜单；
 - 剪贴板只支持纯文本，未做富文本粘贴（HTML→Markdown）与复制写 `text/html`；
-- 查找正则基于 Rust `regex`，不支持 JS 正则的环视断言（`(?=)` / `(?<=)`）；
-- 尚未支持多窗口、皮肤（HyperOS / macOS Mica）与原生半透明底材、应用内更新检查、i18n 文案表、打包配置；
+- 查找正则基于 Rust `regex`，不支持环视断言（`(?=)` / `(?<=)`）；
+- 尚未支持多窗口、皮肤与原生半透明底材、应用内更新检查、i18n 文案表、打包配置；
 - 尚未接无障碍树（AccessKit）、菜单键盘方向键导航、弹窗 Tab 焦点陷阱；
 - 点击大纲后高亮钉住项未做（尾部标题受最大滚动位置限制时会回到上一项）。
