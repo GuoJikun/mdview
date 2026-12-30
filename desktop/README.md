@@ -56,7 +56,7 @@
 ## 运行
 
 ```bash
-cd experiments/gpu-demo
+cd desktop
 cargo run                         # 启动窗口（空文档）
 cargo run -- path/to/file.md      # 打开指定文件
 ```

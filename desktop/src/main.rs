@@ -2799,7 +2799,7 @@ fn column_at(text: &str, caret: usize) -> usize {
 
 fn load_fixture() -> (PathBuf, String) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../src-tauri/tests/fixtures/syntax-all.md");
+        .join("../src-tauri/tests/fixtures/syntax-all.md");
     let path = std::path::absolute(&path).unwrap_or(path);
     let text = fs::read_to_string(&path)
         .map(normalize_newlines)
@@ -2891,7 +2891,7 @@ fn apply_scene(s: &mut State, name: &str) {
         "workspace" => {
             open_fixture(s);
             let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../src-tauri/tests/fixtures");
+                .join("../src-tauri/tests/fixtures");
             let root = std::path::absolute(&root).unwrap_or(root);
             let mut files = Vec::new();
             collect_markdown(&root, &mut files, 0);
