@@ -16,6 +16,7 @@ mod persist;
 mod render;
 mod span_layout;
 mod theme;
+mod workspace;
 
 use std::fs;
 use std::io::Write;
@@ -97,6 +98,36 @@ fn open_dir(path: &Path) -> bool {
     }
 }
 
+/// 在系统文件管理器里定位文件或目录（目录直接打开，文件尽量选中）。
+fn reveal_path(path: &Path) -> bool {
+    if path.is_dir() {
+        return open_dir(path);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(format!("/select,{}", path.display()))
+            .spawn()
+            .is_ok()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg("-R")
+            .arg(path)
+            .spawn()
+            .is_ok()
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let parent = path.parent().unwrap_or(path);
+        std::process::Command::new("xdg-open")
+            .arg(parent)
+            .spawn()
+            .is_ok()
+    }
+}
+
 const APP_NAME: &str = "mdview";
 const TITLE_H: f32 = 30.0;
 const TAB_H: f32 = 34.0;
@@ -158,12 +189,17 @@ enum DialogKind {
     About,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 enum ConfirmKind {
     CloseWindow,
     CloseTab(usize),
     Reload,
     RecoverBackups,
+    DeleteWorkspace {
+        path: String,
+        name: String,
+        dir: bool,
+    },
 }
 
 /// 需要用户做决定的确认框：关窗 / 关标签 / 重新加载 / 启动时恢复崩溃副本。
@@ -203,14 +239,27 @@ impl ConfirmState {
             message: format!("上次退出时有 {count} 篇文档未保存，是否恢复？"),
         }
     }
+    fn delete_workspace(path: String, name: String, dir: bool) -> Self {
+        let what = if dir {
+            format!("删除文件夹「{name}」及其中所有内容？")
+        } else {
+            format!("删除文件「{name}」？")
+        };
+        Self {
+            kind: ConfirmKind::DeleteWorkspace { path, name, dir },
+            title: "删除".into(),
+            message: format!("{what}\n\n此操作不可撤销。"),
+        }
+    }
     /// (主按钮, 次按钮, 是否带取消)
     fn buttons(&self) -> (&'static str, Option<&'static str>, bool) {
-        match self.kind {
+        match &self.kind {
             ConfirmKind::CloseWindow | ConfirmKind::CloseTab(_) => {
                 ("保存并关闭", Some("不保存"), true)
             }
             ConfirmKind::Reload => ("重新加载", None, true),
             ConfirmKind::RecoverBackups => ("恢复", Some("丢弃"), false),
+            ConfirmKind::DeleteWorkspace { .. } => ("删除", None, true),
         }
     }
 }
@@ -220,6 +269,24 @@ enum FocusField {
     Doc,
     Find,
     Replace,
+    WorkspaceSearch,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WsInlineKind {
+    NewFile,
+    NewFolder,
+    Rename,
+}
+
+#[derive(Clone)]
+struct WsInline {
+    kind: WsInlineKind,
+    /// 新建时是父目录，重命名时是被改项自身路径
+    dir: String,
+    /// 重命名目标路径
+    target: Option<String>,
+    value: String,
 }
 
 /// 磁盘指纹：mtime 纳秒 + 文件长度，用来发现外部修改并挡掉自己保存触发的事件。
@@ -818,7 +885,13 @@ struct UiHits {
     tabs: Vec<(usize, Rect, Rect)>,
     tab_new: Rect,
     outline: Vec<(usize, Rect, f32)>,
-    workspace_files: Vec<(usize, Rect)>,
+    ws_head_buttons: Vec<(String, Rect)>,
+    ws_search: Rect,
+    ws_search_case: Rect,
+    ws_rows: Vec<(workspace::Row, Rect)>,
+    ws_row_actions: Vec<(String, String, bool, Rect)>,
+    ws_hits: Vec<(usize, Rect)>,
+    ws_inline_input: Rect,
     empty_new: Rect,
     empty_open: Rect,
     empty_folder: Rect,
@@ -860,9 +933,15 @@ struct State {
     find_scope: Option<Range<usize>>,
     match_cursor: usize,
     focus_field: FocusField,
-    workspace: Option<PathBuf>,
-    workspace_files: Vec<PathBuf>,
-    workspace_scroll: usize,
+    ws_root: Option<workspace::Node>,
+    ws_scroll: usize,
+    ws_truncated: bool,
+    ws_inline: Option<WsInline>,
+    ws_search: String,
+    ws_search_case: bool,
+    ws_search_hits: Vec<workspace::SearchHit>,
+    ws_search_truncated: bool,
+    ws_search_pending: Option<Instant>,
     recent: Vec<PathBuf>,
     toast: String,
     toast_until: Option<Instant>,
@@ -908,9 +987,15 @@ impl State {
             find_scope: None,
             match_cursor: 0,
             focus_field: FocusField::Doc,
-            workspace: None,
-            workspace_files: Vec::new(),
-            workspace_scroll: 0,
+            ws_root: None,
+            ws_scroll: 0,
+            ws_truncated: false,
+            ws_inline: None,
+            ws_search: String::new(),
+            ws_search_case: false,
+            ws_search_hits: Vec::new(),
+            ws_search_truncated: false,
+            ws_search_pending: None,
             recent: Vec::new(),
             toast: String::new(),
             toast_until: None,
@@ -1051,10 +1136,7 @@ impl State {
             tab_width: self.prefs.tab_width,
             startup_view: mode_tag(self.prefs.startup_view).into(),
             autosave: self.prefs.autosave,
-            workspace: self
-                .workspace
-                .as_ref()
-                .map(|p| p.to_string_lossy().into_owned()),
+            workspace: self.ws_root.as_ref().map(|r| r.path.clone()),
             win_w: Some(self.window_size.0),
             win_h: Some(self.window_size.1),
         }
@@ -1092,8 +1174,7 @@ impl State {
         if let Some(ws) = cfg.workspace {
             let p = PathBuf::from(&ws);
             if p.is_dir() {
-                self.workspace = Some(p);
-                self.refresh_workspace();
+                let _ = self.open_workspace_dir(p);
             }
         }
         self.recent = persist::load_recent()
@@ -1537,42 +1618,6 @@ fn is_markdown(path: &Path) -> bool {
         .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "md" | "markdown" | "txt"))
 }
 
-fn collect_markdown(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
-    if depth > 4 || out.len() >= 300 {
-        return;
-    }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    let mut items: Vec<_> = entries.flatten().collect();
-    items.sort_by_key(|e| e.file_name().to_string_lossy().to_lowercase());
-    for entry in items {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') {
-            continue;
-        }
-        let Ok(ft) = entry.file_type() else {
-            continue;
-        };
-        if ft.is_dir() {
-            if matches!(
-                name.as_str(),
-                "node_modules" | "target" | "dist" | "build" | "vendor"
-            ) {
-                continue;
-            }
-            collect_markdown(&entry.path(), out, depth + 1);
-        } else if ft.is_file() && is_markdown(&entry.path()) {
-            out.push(entry.path());
-        }
-        if out.len() >= 300 {
-            return;
-        }
-    }
-}
-
-// ---- 其余部分在下面的追加补丁里 ---------------------------------------------
-
 struct Painter<'a> {
     scene: Scene,
     fs: &'a mut FontSystem,
@@ -1783,11 +1828,6 @@ fn paint_scene(s: &State, fs: &mut FontSystem) -> (Scene, UiHits) {
     let g = s.geom();
     let mut hits = UiHits::default();
     let mut p = Painter::new(Scene::new(g.w, g.h, s.scale, pal.bg.to_array()), fs, pal);
-    let encode = |t: &str| -> String {
-        // 简单把 & 等交给文本层即可，这里只处理纯文本
-        t.to_string()
-    };
-
     // 标题栏
     p.rect(LAYER_BASE, 0.0, 0.0, g.w, g.title_h, p.pal.chrome.clone());
     p.rect(LAYER_BASE, 0.0, g.title_h - 1.0, g.w, 1.0, p.pal.hairline);
@@ -1988,65 +2028,354 @@ fn paint_scene(s: &State, fs: &mut FontSystem) -> (Scene, UiHits) {
             side_h,
             p.pal.outline_border,
         );
-        // 工作区文件侧栏（简化平铺列表）
-        if s.workspace.is_some() {
-            let files_h = (g.h * 0.38).clamp(120.0, 320.0).min(side_h * 0.6);
-            let root = s.workspace.as_ref().unwrap();
-            let root_name = root
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| root.display().to_string());
+        // 工作区文件侧栏：头部操作 + 搜索框 + 懒加载目录树 / 搜索结果
+        if s.ws_root.is_some() {
+            let (files_h, _) = s.ws_layout(&g);
+            let top = g.body_top;
+            let root = s.ws_root.as_ref().unwrap();
+            let clip_side = [0.0, top, OUTLINE_W, files_h];
             p.text(
                 LAYER_BASE,
-                &root_name,
-                18.0,
-                g.body_top + 10.0,
+                &root.name,
+                10.0,
+                top + 8.0,
                 13.0,
                 Weight::SEMIBOLD,
                 p.pal.muted,
+                Some([8.0, top, 126.0, 26.0]),
+            );
+            let head_actions = [
+                ("new-file", "＋"),
+                ("new-folder", "夹"),
+                ("refresh", "刷"),
+                ("reveal-root", "显"),
+                ("close", "×"),
+            ];
+            let mut bx = g.sidebar_w - 4.0 - head_actions.len() as f32 * 18.0;
+            for (action, label) in head_actions {
+                let r = Rect::new(bx, top + 4.0, 18.0, 20.0);
+                p.text_center_y(
+                    LAYER_BASE,
+                    label,
+                    bx + 3.0,
+                    top + 14.0,
+                    12.0,
+                    Weight::NORMAL,
+                    p.pal.text2,
+                    Family::SansSerif,
+                    Some(clip_side),
+                );
+                hits.ws_head_buttons.push((action.to_string(), r));
+                bx += 18.0;
+            }
+            // 搜索框 + Aa
+            let search_r = Rect::new(8.0, top + 31.0, g.sidebar_w - 8.0 - 28.0 - 4.0, 24.0);
+            p.border_rect(
+                LAYER_BASE,
+                search_r.x,
+                search_r.y,
+                search_r.w,
+                search_r.h,
+                5.0,
+                1.0,
+                if s.focus_field == FocusField::WorkspaceSearch {
+                    p.pal.accent
+                } else {
+                    p.pal.border
+                },
+                p.pal.control,
+            );
+            let query_shown = if s.ws_search.is_empty() {
+                "搜索工作区"
+            } else {
+                s.ws_search.as_str()
+            };
+            p.text(
+                LAYER_BASE,
+                query_shown,
+                search_r.x + 7.0,
+                search_r.y + 5.0,
+                12.0,
+                Weight::NORMAL,
+                if s.ws_search.is_empty() {
+                    p.pal.faint
+                } else {
+                    p.pal.text
+                },
+                Some([search_r.x + 4.0, search_r.y, search_r.w - 8.0, search_r.h]),
+            );
+            hits.ws_search = search_r;
+            let case_r = Rect::new(g.sidebar_w - 28.0, top + 31.0, 22.0, 24.0);
+            p.border_rect(
+                LAYER_BASE,
+                case_r.x,
+                case_r.y,
+                case_r.w,
+                case_r.h,
+                5.0,
+                1.0,
+                if s.ws_search_case {
+                    p.pal.accent
+                } else {
+                    p.pal.hairline
+                },
+                if s.ws_search_case {
+                    p.pal.accent_soft
+                } else {
+                    p.pal.control
+                },
+            );
+            p.text_center_y(
+                LAYER_BASE,
+                "Aa",
+                case_r.x + 3.0,
+                case_r.y + 12.0,
+                11.0,
+                Weight::NORMAL,
+                if s.ws_search_case {
+                    p.pal.accent
+                } else {
+                    p.pal.text2
+                },
+                Family::Monospace,
                 None,
             );
-            let visible_rows = (((files_h - 34.0 - 16.0).max(0.0)) / 26.0).floor() as usize;
-            let visible_rows = visible_rows.max(1);
-            let start = s
-                .workspace_scroll
-                .min(s.workspace_files.len().saturating_sub(visible_rows));
-            let mut fy = g.body_top + 34.0;
-            for (i, path) in s
-                .workspace_files
-                .iter()
-                .enumerate()
-                .skip(start)
-                .take(visible_rows)
-            {
-                let rel = path
-                    .strip_prefix(root)
-                    .unwrap_or(path)
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                let active = s.doc().path.as_deref().is_some_and(|p| same_path(p, path));
-                let r = Rect::new(8.0, fy, OUTLINE_W - 16.0, 25.0);
-                if active {
-                    p.rrect(LAYER_BASE, r.x, r.y, r.w, r.h, 4.0, p.pal.outline_active_bg);
-                }
+            hits.ws_search_case = case_r;
+
+            let rows_y = top + 62.0;
+            let mut rows_h = (files_h - 64.0).max(20.0);
+            let mut y = rows_y;
+            if let Some(inline) = &s.ws_inline {
+                let input_r = Rect::new(8.0, y + 1.0, OUTLINE_W - 16.0, 24.0);
+                p.border_rect(
+                    LAYER_BASE,
+                    input_r.x,
+                    input_r.y,
+                    input_r.w,
+                    input_r.h,
+                    4.0,
+                    1.0,
+                    p.pal.accent,
+                    p.pal.control,
+                );
+                let placeholder = match inline.kind {
+                    WsInlineKind::Rename => "重命名",
+                    WsInlineKind::NewFolder => "文件夹名…",
+                    WsInlineKind::NewFile => "文件名…",
+                };
+                let (shown, color) = if inline.value.is_empty() {
+                    (placeholder, p.pal.faint)
+                } else {
+                    (inline.value.as_str(), p.pal.text)
+                };
                 p.text(
                     LAYER_BASE,
-                    &encode(&rel),
-                    16.0,
-                    fy + 4.0,
-                    13.0,
+                    shown,
+                    input_r.x + 6.0,
+                    input_r.y + 5.0,
+                    12.0,
                     Weight::NORMAL,
-                    if active {
-                        p.pal.outline_active_fg
-                    } else {
-                        p.pal.muted
-                    },
-                    Some([8.0, fy, OUTLINE_W - 16.0, 25.0]),
+                    color,
+                    Some([input_r.x + 3.0, input_r.y, input_r.w - 6.0, input_r.h]),
                 );
-                hits.workspace_files.push((i, r));
-                fy += 26.0;
-                if fy > g.body_top + files_h - 16.0 {
-                    break;
+                // 输入光标
+                let tw = p.measure(&inline.value, 12.0, Weight::NORMAL, Family::SansSerif);
+                let cx = (input_r.x + 6.0 + tw).min(input_r.x + input_r.w - 4.0);
+                p.rect(LAYER_BASE, cx, input_r.y + 5.0, 1.2, 14.0, p.pal.accent);
+                hits.ws_inline_input = input_r;
+                y += 26.0;
+                rows_h = (rows_h - 26.0).max(12.0);
+            }
+            let clip_rows = [0.0, y, OUTLINE_W, rows_h];
+            let visible = ((rows_h / 26.0).floor() as usize).max(1);
+            let query = s.ws_search.trim().to_string();
+            if !query.is_empty() {
+                if s.ws_search_hits.is_empty() {
+                    p.text(
+                        LAYER_BASE,
+                        "没有匹配",
+                        12.0,
+                        y + 6.0,
+                        12.0,
+                        Weight::NORMAL,
+                        p.pal.faint,
+                        Some(clip_rows),
+                    );
+                }
+                let start = s
+                    .ws_scroll
+                    .min(s.ws_search_hits.len().saturating_sub(visible));
+                let mut ry = y;
+                for (idx, hit) in s
+                    .ws_search_hits
+                    .iter()
+                    .enumerate()
+                    .skip(start)
+                    .take(visible)
+                {
+                    let r = Rect::new(4.0, ry, OUTLINE_W - 8.0, 25.0);
+                    let active = s
+                        .doc()
+                        .path
+                        .as_deref()
+                        .is_some_and(|p| p.to_string_lossy().eq_ignore_ascii_case(&hit.path));
+                    if active {
+                        p.rrect(LAYER_BASE, r.x, r.y, r.w, r.h, 4.0, p.pal.outline_active_bg);
+                    }
+                    let loc = format!("{}:{}", hit.name, hit.line);
+                    let lw = p
+                        .measure(&loc, 11.0, Weight::MEDIUM, Family::SansSerif)
+                        .min(110.0);
+                    p.text(
+                        LAYER_BASE,
+                        &loc,
+                        8.0,
+                        ry + 5.0,
+                        11.0,
+                        Weight::MEDIUM,
+                        p.pal.text2,
+                        Some([6.0, ry, 116.0, 25.0]),
+                    );
+                    p.text(
+                        LAYER_BASE,
+                        &hit.preview,
+                        8.0 + lw + 6.0,
+                        ry + 5.0,
+                        11.5,
+                        Weight::NORMAL,
+                        p.pal.muted,
+                        Some([4.0 + lw, ry, OUTLINE_W - 8.0, 25.0]),
+                    );
+                    hits.ws_hits.push((idx, r));
+                    ry += 26.0;
+                }
+                if s.ws_search_truncated {
+                    p.text(
+                        LAYER_BASE,
+                        "结果过多，已截断",
+                        10.0,
+                        ry + 6.0,
+                        11.0,
+                        Weight::NORMAL,
+                        p.pal.faint,
+                        Some(clip_rows),
+                    );
+                }
+            } else {
+                let rows = s.ws_rows();
+                if rows.is_empty() {
+                    p.text(
+                        LAYER_BASE,
+                        "（空目录）",
+                        12.0,
+                        y + 6.0,
+                        12.0,
+                        Weight::NORMAL,
+                        p.pal.faint,
+                        Some(clip_rows),
+                    );
+                }
+                let start = s.ws_scroll.min(rows.len().saturating_sub(visible));
+                let mut ry = y;
+                let mut shown_count = 0usize;
+                for row in rows.iter().skip(start) {
+                    if shown_count >= visible {
+                        break;
+                    }
+                    let r = Rect::new(4.0, ry, OUTLINE_W - 8.0, 25.0);
+                    let active = !row.dir
+                        && s.doc()
+                            .path
+                            .as_deref()
+                            .is_some_and(|p| workspace::same_path(&p.to_string_lossy(), &row.path));
+                    if active {
+                        p.rrect(LAYER_BASE, r.x, r.y, r.w, r.h, 4.0, p.pal.outline_active_bg);
+                    }
+                    let indent = 8.0 + row.depth.min(6) as f32 * 12.0;
+                    if row.dir {
+                        p.text(
+                            LAYER_BASE,
+                            if row.expanded { "▾" } else { "▸" },
+                            indent,
+                            ry + 4.0,
+                            12.0,
+                            Weight::NORMAL,
+                            p.pal.faint,
+                            Some(clip_rows),
+                        );
+                    }
+                    let actions: &[(&str, &str)] = if row.dir {
+                        &[
+                            ("new-file", "新"),
+                            ("new-folder", "夹"),
+                            ("rename", "改"),
+                            ("reveal", "显"),
+                            ("delete", "删"),
+                        ]
+                    } else {
+                        &[("rename", "改"), ("reveal", "显"), ("delete", "删")]
+                    };
+                    let action_w = 15.0;
+                    let actions_x = OUTLINE_W - 4.0 - actions.len() as f32 * action_w;
+                    let name_x = indent + 13.0;
+                    let name_clip_w = (actions_x - name_x - 2.0).max(20.0);
+                    p.text(
+                        LAYER_BASE,
+                        &row.name,
+                        name_x,
+                        ry + 4.0,
+                        13.0,
+                        if row.dir {
+                            Weight::MEDIUM
+                        } else {
+                            Weight::NORMAL
+                        },
+                        if active {
+                            p.pal.outline_active_fg
+                        } else if row.dir {
+                            p.pal.text2
+                        } else {
+                            p.pal.muted
+                        },
+                        Some([name_x - 2.0, ry, name_clip_w, 25.0]),
+                    );
+                    let mut ax = actions_x;
+                    for (action, label) in actions {
+                        let ar = Rect::new(ax, ry + 4.0, action_w, 18.0);
+                        p.text_center_y(
+                            LAYER_BASE,
+                            label,
+                            ax + 1.0,
+                            ry + 13.0,
+                            10.5,
+                            Weight::NORMAL,
+                            p.pal.faint,
+                            Family::SansSerif,
+                            Some(clip_rows),
+                        );
+                        hits.ws_row_actions.push((
+                            action.to_string(),
+                            row.path.clone(),
+                            row.dir,
+                            ar,
+                        ));
+                        ax += action_w;
+                    }
+                    hits.ws_rows.push((row.clone(), r));
+                    ry += 26.0;
+                    shown_count += 1;
+                }
+                if s.ws_truncated {
+                    p.text(
+                        LAYER_BASE,
+                        "目录项过多，已截断",
+                        10.0,
+                        ry + 4.0,
+                        11.0,
+                        Weight::NORMAL,
+                        p.pal.faint,
+                        Some(clip_rows),
+                    );
                 }
             }
             p.rect(
@@ -2059,7 +2388,6 @@ fn paint_scene(s: &State, fs: &mut FontSystem) -> (Scene, UiHits) {
             );
             outline_start_y = g.body_top + files_h + 1.0;
         }
-
         let outline = layout.map(|l| l.outline.as_slice()).unwrap_or(&[]);
         p.text(
             LAYER_BASE,
@@ -4251,8 +4579,14 @@ fn open_fixture(s: &mut State) {
     s.active = 0;
     s.mode = Mode::Wysiwyg;
     s.theme = ThemeMode::Light;
-    s.workspace = None;
-    s.workspace_files.clear();
+    s.ws_root = None;
+    s.ws_scroll = 0;
+    s.ws_truncated = false;
+    s.ws_inline = None;
+    s.ws_search.clear();
+    s.ws_search_hits.clear();
+    s.ws_search_truncated = false;
+    s.ws_search_pending = None;
     s.recent.clear();
     s.push_recent(&path);
     s.outline_active = 0;
@@ -4329,11 +4663,7 @@ fn apply_scene(s: &mut State, name: &str) {
             let root =
                 PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../src-tauri/tests/fixtures");
             let root = std::path::absolute(&root).unwrap_or(root);
-            let mut files = Vec::new();
-            collect_markdown(&root, &mut files, 0);
-            files.sort();
-            s.workspace = Some(root);
-            s.workspace_files = files;
+            let _ = s.open_workspace_dir(root);
         }
         _ => open_fixture(s),
     }
@@ -4391,24 +4721,296 @@ impl State {
                 self.focus_field = FocusField::Doc;
                 self.outline_active = 0;
                 self.push_recent(&abs);
-                if let Some(ws) = &self.workspace {
-                    if abs.starts_with(ws) {
-                        self.refresh_workspace();
-                    }
+                let inside_ws = self
+                    .ws_root
+                    .as_ref()
+                    .is_some_and(|r| workspace::within_root(Path::new(&r.path), &abs));
+                if inside_ws {
+                    self.refresh_workspace();
                 }
                 self.toast("已打开文件");
             }
             Err(e) => self.toast(format!("打开文件失败：{e}")),
         }
     }
+    fn workspace_path(&self) -> Option<PathBuf> {
+        self.ws_root.as_ref().map(|r| PathBuf::from(&r.path))
+    }
+    fn open_workspace_dir(&mut self, dir: PathBuf) -> Result<(), String> {
+        let listing = workspace::read_dir(&dir)?;
+        self.ws_root = Some(workspace::Node {
+            name: listing.name,
+            path: listing.path,
+            dir: true,
+            expanded: true,
+            children: Some(workspace::from_entries(listing.entries)),
+        });
+        self.ws_truncated = listing.truncated;
+        self.ws_scroll = 0;
+        self.ws_inline = None;
+        self.ws_search.clear();
+        self.ws_search_hits.clear();
+        self.ws_search_truncated = false;
+        self.ws_search_pending = None;
+        Ok(())
+    }
+    /// 重新读取根目录与所有已展开的子目录，保留展开状态。
     fn refresh_workspace(&mut self) {
-        self.workspace_files.clear();
-        if let Some(ws) = &self.workspace {
-            let mut files = Vec::new();
-            collect_markdown(ws, &mut files, 0);
-            files.sort();
-            self.workspace_files = files;
+        let Some(root_path) = self.ws_root.as_ref().map(|r| r.path.clone()) else {
+            return;
+        };
+        let mut expanded = Vec::new();
+        if let Some(root) = &self.ws_root {
+            if let Some(children) = &root.children {
+                workspace::collect_expanded(children, &mut expanded);
+            }
         }
+        let Ok(listing) = workspace::read_dir(Path::new(&root_path)) else {
+            return;
+        };
+        let mut root = workspace::Node {
+            name: listing.name,
+            path: listing.path,
+            dir: true,
+            expanded: true,
+            children: Some(workspace::from_entries(listing.entries)),
+        };
+        let mut truncated = listing.truncated;
+        expanded.sort_by_key(|p| p.matches(['\\', '/']).count());
+        for dir in expanded {
+            let Ok(sub) = workspace::read_dir(Path::new(&dir)) else {
+                continue;
+            };
+            if let Some(children) = root.children.as_mut() {
+                if workspace::attach_children(children, &dir, sub.entries) {
+                    if let Some(node) = workspace::find_node(children, &dir) {
+                        node.expanded = true;
+                    }
+                }
+            }
+            truncated |= sub.truncated;
+        }
+        self.ws_root = Some(root);
+        self.ws_truncated = truncated;
+        let len = self.ws_row_count();
+        let visible = self.ws_visible_rows().max(1);
+        self.ws_scroll = self.ws_scroll.min(len.saturating_sub(visible));
+        if !self.ws_search.trim().is_empty() {
+            self.ws_search_pending = Some(Instant::now() - Duration::from_secs(1));
+        }
+    }
+    fn ws_rows(&self) -> Vec<workspace::Row> {
+        let mut out = Vec::new();
+        if let Some(root) = &self.ws_root {
+            if let Some(children) = &root.children {
+                workspace::flatten(children, 0, &mut out);
+            }
+        }
+        out
+    }
+    fn ws_row_count(&self) -> usize {
+        if !self.ws_search.trim().is_empty() {
+            self.ws_search_hits.len() + usize::from(self.ws_search_truncated)
+        } else {
+            self.ws_rows().len()
+        }
+    }
+    fn ws_visible_rows(&self) -> usize {
+        let g = self.geom();
+        let uses_ws = self.ws_root.is_some();
+        if !uses_ws {
+            return 1;
+        }
+        let (_, rows_rect) = self.ws_layout(&g);
+        ((rows_rect.h / 26.0).floor() as usize).max(1)
+    }
+    fn ws_layout(&self, g: &Geom) -> (f32, Rect) {
+        let side_h = g.body_bottom - g.body_top;
+        let files_h = (g.h * 0.44).clamp(150.0, 360.0).min(side_h * 0.6);
+        let rows_rect = Rect::new(
+            0.0,
+            g.body_top + 62.0,
+            g.sidebar_w,
+            (files_h - 64.0).max(20.0),
+        );
+        (files_h, rows_rect)
+    }
+    fn run_ws_search(&mut self) {
+        let Some(root) = self.ws_root.as_ref().map(|r| r.path.clone()) else {
+            self.ws_search_hits.clear();
+            self.ws_search_truncated = false;
+            return;
+        };
+        let query = self.ws_search.trim().to_string();
+        if query.is_empty() {
+            self.ws_search_hits.clear();
+            self.ws_search_truncated = false;
+            return;
+        }
+        match workspace::search(Path::new(&root), &query, self.ws_search_case) {
+            Ok(res) => {
+                self.ws_search_hits = res.hits;
+                self.ws_search_truncated = res.truncated;
+            }
+            Err(e) => {
+                self.ws_search_hits.clear();
+                self.ws_search_truncated = false;
+                self.toast(format!("搜索失败：{e}"));
+            }
+        }
+        self.ws_scroll = 0;
+    }
+    fn toggle_ws_node(&mut self, path: &str) {
+        let expanded = self
+            .ws_root
+            .as_mut()
+            .and_then(|root| root.children.as_mut())
+            .and_then(|children| workspace::find_node(children, path))
+            .map(|node| node.expanded)
+            .unwrap_or(false);
+        if expanded {
+            if let Some(root) = self.ws_root.as_mut() {
+                if let Some(children) = root.children.as_mut() {
+                    if let Some(node) = workspace::find_node(children, path) {
+                        node.expanded = false;
+                    }
+                }
+            }
+            return;
+        }
+        match workspace::read_dir(Path::new(path)) {
+            Ok(listing) => {
+                if listing.truncated {
+                    self.ws_truncated = true;
+                }
+                if let Some(root) = self.ws_root.as_mut() {
+                    if let Some(children) = root.children.as_mut() {
+                        if let Some(node) = workspace::find_node(children, path) {
+                            node.children = Some(workspace::from_entries(listing.entries));
+                            node.expanded = true;
+                        }
+                    }
+                }
+            }
+            Err(e) => self.toast(format!("读不到目录：{e}")),
+        }
+    }
+    fn start_ws_inline(
+        &mut self,
+        kind: WsInlineKind,
+        dir: String,
+        target: Option<String>,
+        _is_dir: bool,
+        value: String,
+    ) {
+        self.ws_inline = Some(WsInline {
+            kind,
+            dir,
+            target,
+            value,
+        });
+    }
+    fn commit_ws_inline(&mut self) {
+        let Some(inline) = self.ws_inline.clone() else {
+            return;
+        };
+        let Some(root_path) = self.ws_root.as_ref().map(|r| r.path.clone()) else {
+            self.ws_inline = None;
+            return;
+        };
+        let value = inline.value.trim().to_string();
+        if value.is_empty() {
+            self.ws_inline = None;
+            return;
+        }
+        match inline.kind {
+            WsInlineKind::NewFile => {
+                if !workspace::within_root(Path::new(&root_path), Path::new(&inline.dir)) {
+                    self.toast("只能在当前工作区内新建文件");
+                    return;
+                }
+                match workspace::create_file(Path::new(&inline.dir), &value) {
+                    Ok(entry) => {
+                        self.ws_inline = None;
+                        self.refresh_workspace();
+                        self.open_path(PathBuf::from(&entry.path));
+                        self.toast(format!("已新建：{}", entry.name));
+                    }
+                    Err(e) => self.toast(e),
+                }
+            }
+            WsInlineKind::NewFolder => {
+                if !workspace::within_root(Path::new(&root_path), Path::new(&inline.dir)) {
+                    self.toast("只能在当前工作区内新建文件夹");
+                    return;
+                }
+                match workspace::create_folder(Path::new(&inline.dir), &value) {
+                    Ok(entry) => {
+                        self.ws_inline = None;
+                        self.refresh_workspace();
+                        self.toast(format!("已新建：{}", entry.name));
+                    }
+                    Err(e) => self.toast(e),
+                }
+            }
+            WsInlineKind::Rename => {
+                let Some(old) = inline.target.clone() else {
+                    self.ws_inline = None;
+                    return;
+                };
+                if !workspace::inside_root(Path::new(&root_path), Path::new(&old)) {
+                    self.toast("只能重命名当前工作区里的项目");
+                    return;
+                }
+                match workspace::rename_entry(Path::new(&old), &value) {
+                    Ok(entry) => {
+                        self.rebind_after_rename(Path::new(&old), Path::new(&entry.path));
+                        self.ws_inline = None;
+                        self.refresh_workspace();
+                        self.toast(format!("已重命名：{}", entry.name));
+                    }
+                    Err(e) => self.toast(e),
+                }
+            }
+        }
+    }
+    fn rebind_after_rename(&mut self, old: &Path, new: &Path) {
+        for doc in &mut self.docs {
+            let Some(current) = doc.path.clone() else {
+                continue;
+            };
+            if let Some(target) = workspace::rebased(old, new, &current) {
+                let id = doc.id;
+                doc.path = Some(target.clone());
+                doc.app.path = Some(target.clone());
+                doc.fingerprint = file_fingerprint(&target);
+                persist::remove_backup(Some(&current), id);
+            }
+        }
+        let mut recent = std::mem::take(&mut self.recent);
+        for p in &mut recent {
+            if let Some(target) = workspace::rebased(old, new, p) {
+                *p = target;
+            }
+        }
+        self.recent = recent;
+    }
+    fn request_delete_ws(&mut self, path: String, name: String, dir: bool) {
+        let target = Path::new(&path);
+        for doc in &self.docs {
+            if doc.dirty() {
+                if let Some(current) = doc.path.as_deref() {
+                    if workspace::rebased(target, target, current).is_some() {
+                        self.toast(format!(
+                            "「{}」还有未保存的修改，请先保存或关闭对应标签再删除",
+                            doc.name()
+                        ));
+                        return;
+                    }
+                }
+            }
+        }
+        self.confirm = Some(ConfirmState::delete_workspace(path, name, dir));
     }
     fn open_file_dialog(&mut self) {
         if let Some(path) = rfd::FileDialog::new()
@@ -4420,10 +5022,10 @@ impl State {
         }
     }
     fn open_folder(&mut self, dir: PathBuf) {
-        self.workspace = Some(dir.clone());
-        self.workspace_scroll = 0;
-        self.refresh_workspace();
-        self.toast(format!("已打开：{}", dir.display()));
+        match self.open_workspace_dir(dir.clone()) {
+            Ok(()) => self.toast(format!("已打开：{}", dir.display())),
+            Err(e) => self.toast(e),
+        }
     }
     fn open_folder_dialog(&mut self) {
         if let Some(dir) = rfd::FileDialog::new()
@@ -4438,6 +5040,7 @@ impl State {
         if index >= self.docs.len() {
             return false;
         }
+        let ws_fallback = self.workspace_path();
         let doc = &self.docs[index];
         let existing = if save_as { None } else { doc.path.clone() };
         let path = if let Some(p) = existing {
@@ -4457,7 +5060,7 @@ impl State {
                 .path
                 .as_ref()
                 .and_then(|p| p.parent())
-                .or(self.workspace.as_deref())
+                .or(ws_fallback.as_deref())
             {
                 dlg = dlg.set_directory(dir);
             }
@@ -4480,7 +5083,7 @@ impl State {
                 persist::remove_backup(Some(&abs), id);
                 let p = abs.clone();
                 self.push_recent(&p);
-                if self.workspace.is_some() {
+                if self.ws_root.is_some() {
                     self.refresh_workspace();
                 }
                 true
@@ -4516,7 +5119,7 @@ impl State {
                 .as_ref()
                 .and_then(|p| p.parent())
                 .map(|p| p.to_path_buf())
-                .or_else(|| self.workspace.clone());
+                .or_else(|| self.workspace_path());
             let title = doc
                 .path
                 .as_ref()
@@ -5350,6 +5953,13 @@ impl WindowApp {
         if self.state.expire_toast(now) {
             self.invalidate();
         }
+        if let Some(at) = self.state.ws_search_pending {
+            if now.duration_since(at) >= Duration::from_millis(180) {
+                self.state.ws_search_pending = None;
+                self.state.run_ws_search();
+                self.invalidate();
+            }
+        }
         if now.duration_since(self.last_watch) >= Duration::from_millis(400) {
             self.last_watch = now;
             if self.state.check_external() {
@@ -5613,6 +6223,15 @@ impl WindowApp {
                     }
                     ConfirmKind::Reload => self.state.reload_now(),
                     ConfirmKind::RecoverBackups => self.state.apply_recovery(),
+                    ConfirmKind::DeleteWorkspace { path, name, .. } => {
+                        match workspace::delete_entry(Path::new(&path)) {
+                            Ok(()) => {
+                                self.state.refresh_workspace();
+                                self.state.toast(format!("已删除：{name}"));
+                            }
+                            Err(e) => self.state.toast(e),
+                        }
+                    }
                 }
             }
             "confirm-secondary" => {
@@ -5626,8 +6245,8 @@ impl WindowApp {
                         self.should_exit = true;
                     }
                     ConfirmKind::CloseTab(i) => self.state.close_doc_now(i),
-                    ConfirmKind::Reload => {}
                     ConfirmKind::RecoverBackups => self.state.discard_recovery(),
+                    ConfirmKind::Reload | ConfirmKind::DeleteWorkspace { .. } => {}
                 }
             }
             _ => {}
@@ -5953,20 +6572,176 @@ impl WindowApp {
         if self.state.find_open && self.handle_find_click(p) {
             return;
         }
-        // 侧栏
+        // 侧栏：工作区头部 / 搜索 / 目录树 / 搜索结果
+        if self.state.ws_root.is_some() {
+            let hits = self.state.hits.clone();
+            for (action, r) in &hits.ws_head_buttons {
+                if r.hit(p) {
+                    match action.as_str() {
+                        "new-file" => {
+                            self.state.focus_field = FocusField::Doc;
+                            if let Some(root) = self.state.ws_root.as_ref().map(|r| r.path.clone())
+                            {
+                                self.state.start_ws_inline(
+                                    WsInlineKind::NewFile,
+                                    root,
+                                    None,
+                                    false,
+                                    String::new(),
+                                );
+                            }
+                        }
+                        "new-folder" => {
+                            self.state.focus_field = FocusField::Doc;
+                            if let Some(root) = self.state.ws_root.as_ref().map(|r| r.path.clone())
+                            {
+                                self.state.start_ws_inline(
+                                    WsInlineKind::NewFolder,
+                                    root,
+                                    None,
+                                    false,
+                                    String::new(),
+                                );
+                            }
+                        }
+                        "refresh" => self.state.refresh_workspace(),
+                        "reveal-root" => {
+                            if let Some(root) = self.state.ws_root.as_ref().map(|r| r.path.clone())
+                            {
+                                if !open_dir(Path::new(&root)) {
+                                    self.state.toast("无法打开目录");
+                                }
+                            }
+                        }
+                        "close" => {
+                            self.state.ws_root = None;
+                            self.state.ws_inline = None;
+                            self.state.ws_search.clear();
+                            self.state.ws_search_hits.clear();
+                            self.state.ws_search_truncated = false;
+                            self.state.ws_search_pending = None;
+                            self.state.ws_scroll = 0;
+                            self.state.focus_field = FocusField::Doc;
+                        }
+                        _ => {}
+                    }
+                    self.invalidate();
+                    return;
+                }
+            }
+            if hits.ws_search.hit(p) {
+                self.state.focus_field = FocusField::WorkspaceSearch;
+                self.state.ws_inline = None;
+                self.invalidate();
+                return;
+            }
+            if hits.ws_search_case.hit(p) {
+                self.state.ws_search_case = !self.state.ws_search_case;
+                if !self.state.ws_search.trim().is_empty() {
+                    self.state.ws_search_pending = Some(Instant::now() - Duration::from_secs(1));
+                }
+                self.invalidate();
+                return;
+            }
+            if hits.ws_inline_input.hit(p) {
+                return;
+            }
+            if self.state.ws_inline.is_some() {
+                self.state.ws_inline = None;
+            }
+            for (action, path, is_dir, r) in &hits.ws_row_actions {
+                if r.hit(p) {
+                    self.state.focus_field = FocusField::Doc;
+                    match action.as_str() {
+                        "new-file" | "new-folder" => {
+                            let expanded = self
+                                .state
+                                .ws_rows()
+                                .iter()
+                                .find(|row| workspace::same_path(&row.path, path))
+                                .map(|row| row.expanded)
+                                .unwrap_or(false);
+                            if !expanded {
+                                self.state.toggle_ws_node(path);
+                            }
+                            let kind = if action == "new-file" {
+                                WsInlineKind::NewFile
+                            } else {
+                                WsInlineKind::NewFolder
+                            };
+                            self.state.start_ws_inline(
+                                kind,
+                                path.clone(),
+                                None,
+                                true,
+                                String::new(),
+                            );
+                        }
+                        "rename" => {
+                            let name = Path::new(path)
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default();
+                            self.state.start_ws_inline(
+                                WsInlineKind::Rename,
+                                path.clone(),
+                                Some(path.clone()),
+                                *is_dir,
+                                name,
+                            );
+                        }
+                        "reveal" => {
+                            if !reveal_path(Path::new(path)) {
+                                self.state.toast("无法在文件管理器中显示");
+                            }
+                        }
+                        "delete" => {
+                            let name = Path::new(path)
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| path.clone());
+                            self.state.request_delete_ws(path.clone(), name, *is_dir);
+                        }
+                        _ => {}
+                    }
+                    self.invalidate();
+                    return;
+                }
+            }
+            for (idx, r) in &hits.ws_hits {
+                if r.hit(p) {
+                    if let Some(hit) = self.state.ws_search_hits.get(*idx).cloned() {
+                        self.state.open_path(PathBuf::from(&hit.path));
+                        let doc = self.state.doc_mut();
+                        doc.select_bytes(hit.byte, hit.byte);
+                        doc.clamp();
+                        self.state.scroll_to_source(hit.byte);
+                        self.state.scroll_to_caret = true;
+                        self.state.focus_field = FocusField::Doc;
+                    }
+                    self.invalidate();
+                    return;
+                }
+            }
+            for (row, r) in &hits.ws_rows {
+                if r.hit(p) {
+                    self.state.focus_field = FocusField::Doc;
+                    if row.dir {
+                        self.state.toggle_ws_node(&row.path);
+                    } else {
+                        self.state.open_path(PathBuf::from(&row.path));
+                    }
+                    self.invalidate();
+                    return;
+                }
+            }
+        }
+        // 侧栏大纲
         for (i, r, y) in self.state.hits.outline.clone() {
             if r.hit(p) {
                 self.state.outline_active = i;
                 let max = self.state.max_scroll();
                 self.state.doc_mut().scroll_y = (y - 80.0).clamp(0.0, max);
-                return;
-            }
-        }
-        for (i, r) in self.state.hits.workspace_files.clone() {
-            if r.hit(p) {
-                if let Some(path) = self.state.workspace_files.get(i).cloned() {
-                    self.state.open_path(path);
-                }
                 return;
             }
         }
@@ -6053,6 +6828,30 @@ impl WindowApp {
             }
             return;
         }
+        // 工作区内联输入（新建 / 重命名）优先承接键盘
+        if self.state.ws_inline.is_some() {
+            match &ev.logical_key {
+                Key::Named(NamedKey::Escape) => self.state.ws_inline = None,
+                Key::Named(NamedKey::Enter) => self.state.commit_ws_inline(),
+                Key::Named(NamedKey::Backspace) => {
+                    if let Some(inl) = self.state.ws_inline.as_mut() {
+                        inl.value.pop();
+                    }
+                }
+                Key::Named(NamedKey::Tab) => {}
+                _ => {
+                    if let Some(text) = ev.text.as_deref() {
+                        if !text.is_empty() && !text.chars().any(|c| c.is_control()) {
+                            if let Some(inl) = self.state.ws_inline.as_mut() {
+                                inl.value.push_str(text);
+                            }
+                        }
+                    }
+                }
+            }
+            self.invalidate();
+            return;
+        }
         if ev.logical_key == Key::Named(NamedKey::F1) {
             self.run_action("shortcuts");
             return;
@@ -6123,6 +6922,15 @@ impl WindowApp {
             return;
         }
         if *key == Key::Named(NamedKey::Escape) {
+            if self.state.focus_field == FocusField::WorkspaceSearch {
+                self.state.ws_search.clear();
+                self.state.ws_search_hits.clear();
+                self.state.ws_search_truncated = false;
+                self.state.ws_search_pending = None;
+                self.state.ws_scroll = 0;
+                self.state.focus_field = FocusField::Doc;
+                return;
+            }
             if self.state.find_menu_open {
                 self.state.find_menu_open = false;
             } else if self.state.find_open {
@@ -6131,6 +6939,29 @@ impl WindowApp {
                 self.state.menu_open = None;
                 self.state.sub_open = None;
             }
+            return;
+        }
+        if self.state.focus_field == FocusField::WorkspaceSearch && self.state.ws_root.is_some() {
+            match key {
+                Key::Named(NamedKey::Backspace) => {
+                    self.state.ws_search.pop();
+                    self.state.ws_search_pending = Some(Instant::now());
+                }
+                Key::Named(NamedKey::Enter) => {
+                    self.state.ws_search_pending = None;
+                    self.state.run_ws_search();
+                }
+                Key::Named(NamedKey::Tab) => {}
+                _ => {
+                    if let Some(text) = ev.text.as_deref() {
+                        if !text.is_empty() && !text.chars().any(|c| c.is_control()) {
+                            self.state.ws_search.push_str(text);
+                            self.state.ws_search_pending = Some(Instant::now());
+                        }
+                    }
+                }
+            }
+            self.invalidate();
             return;
         }
         if self.state.find_open && self.state.focus_field != FocusField::Doc {
@@ -6353,6 +7184,19 @@ impl WindowApp {
                 if self.state.dialog.is_some() {
                     return;
                 }
+                if let Some(inl) = self.state.ws_inline.as_mut() {
+                    inl.value.push_str(&text);
+                    self.invalidate();
+                    return;
+                }
+                if self.state.focus_field == FocusField::WorkspaceSearch
+                    && self.state.ws_root.is_some()
+                {
+                    self.state.ws_search.push_str(&text);
+                    self.state.ws_search_pending = Some(Instant::now());
+                    self.invalidate();
+                    return;
+                }
                 if self.state.find_open && self.state.focus_field != FocusField::Doc {
                     let field = if self.state.focus_field == FocusField::Find {
                         &mut self.state.find
@@ -6393,17 +7237,26 @@ impl WindowApp {
                 MouseScrollDelta::LineDelta(_, y) => y,
                 MouseScrollDelta::PixelDelta(pos) => pos.y as f32 / 40.0,
             };
-            let n = self.state.workspace_files.len();
-            if self.state.workspace.is_some() && n > 0 {
-                let cur = self.state.workspace_scroll as isize;
-                let dir = if step < 0.0 {
-                    1
-                } else if step > 0.0 {
-                    -1
+            if self.state.ws_root.is_some() {
+                let query = self.state.ws_search.trim().to_string();
+                let n = if query.is_empty() {
+                    self.state.ws_rows().len()
                 } else {
-                    0
+                    self.state.ws_search_hits.len()
                 };
-                self.state.workspace_scroll = (cur + dir).clamp(0, (n - 1) as isize) as usize;
+                if n > 0 {
+                    let visible = self.state.ws_visible_rows().max(1);
+                    let max = n.saturating_sub(visible) as isize;
+                    let dir = if step < 0.0 {
+                        1
+                    } else if step > 0.0 {
+                        -1
+                    } else {
+                        0
+                    };
+                    let cur = self.state.ws_scroll as isize;
+                    self.state.ws_scroll = (cur + dir).clamp(0, max) as usize;
+                }
             }
         }
     }
@@ -7290,6 +8143,111 @@ fn run_selftest() -> Result<(), String> {
                 }
             }
             _ => return Err("visual line edge missing".into()),
+        }
+    }
+    // 8) 工作区管理：目录树懒加载、新建 / 重命名 / 删除、全文搜索与改绑
+    {
+        let ws_dir = tmp.join("ws");
+        std::fs::create_dir_all(ws_dir.join("sub")).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(ws_dir.join("node_modules")).map_err(|e| e.to_string())?;
+        std::fs::write(ws_dir.join("a.md"), "# A\n\nneedle one\n").map_err(|e| e.to_string())?;
+        std::fs::write(ws_dir.join("b.txt"), "second needle line\n").map_err(|e| e.to_string())?;
+        std::fs::write(ws_dir.join("sub/c.md"), "deep needle\n").map_err(|e| e.to_string())?;
+        std::fs::write(ws_dir.join(".hidden.md"), "needle hidden\n").map_err(|e| e.to_string())?;
+        std::fs::write(ws_dir.join("node_modules/x.md"), "needle node_modules\n")
+            .map_err(|e| e.to_string())?;
+        std::fs::write(ws_dir.join("pic.png"), [1u8, 2, 3]).map_err(|e| e.to_string())?;
+        let listing = workspace::read_dir(&ws_dir)?;
+        let names: Vec<(String, bool)> = listing
+            .entries
+            .iter()
+            .map(|e| (e.name.clone(), e.dir))
+            .collect();
+        if names
+            != vec![
+                ("sub".to_string(), true),
+                ("a.md".to_string(), false),
+                ("b.txt".to_string(), false),
+            ]
+        {
+            return Err(format!("workspace listing wrong: {names:?}").into());
+        }
+        let sub_path = listing.entries[0].path.clone();
+        let mut nodes = workspace::from_entries(listing.entries.clone());
+        let sub_listing = workspace::read_dir(Path::new(&sub_path))?;
+        if !workspace::attach_children(&mut nodes, &sub_path, sub_listing.entries) {
+            return Err("attach children failed".into());
+        }
+        if let Some(node) = workspace::find_node(&mut nodes, &sub_path) {
+            node.expanded = true;
+        }
+        let mut rows = Vec::new();
+        workspace::flatten(&nodes, 0, &mut rows);
+        if rows.len() != 4 || rows[1].name != "c.md" || rows[1].depth != 1 {
+            return Err(format!("workspace flatten wrong: len={}", rows.len()).into());
+        }
+        let created = workspace::create_file(&ws_dir, "new")?;
+        if created.name != "new.md" {
+            return Err(format!("create_file name wrong: {}", created.name).into());
+        }
+        if workspace::create_file(&ws_dir, "new.md").is_ok() {
+            return Err("duplicate create should fail".into());
+        }
+        let folder = workspace::create_folder(&ws_dir, "notes")?;
+        let renamed = workspace::rename_entry(Path::new(&created.path), "renamed")?;
+        if renamed.name != "renamed.md" {
+            return Err(format!("rename wrong: {}", renamed.name).into());
+        }
+        let rebased = workspace::rebased(
+            Path::new(&created.path),
+            Path::new(&renamed.path),
+            Path::new(&created.path),
+        )
+        .ok_or("rebase none")?;
+        if rebased != PathBuf::from(&renamed.path) {
+            return Err("rebase target wrong".into());
+        }
+        workspace::delete_entry(Path::new(&renamed.path))?;
+        workspace::delete_entry(Path::new(&folder.path))?;
+        let res = workspace::search(&ws_dir, "NEEDLE", false)?;
+        if res.hits.len() != 3 || !res.hits.iter().any(|h| h.name == "a.md" && h.line == 3) {
+            return Err(format!("workspace search wrong: {} hits", res.hits.len()).into());
+        }
+        if !workspace::search(&ws_dir, "NEEDLE", true)?.hits.is_empty() {
+            return Err("case-sensitive search should miss".into());
+        }
+        // 状态层：新建并打开、重命名改绑、搜索
+        let mut st = State::new();
+        st.open_workspace_dir(ws_dir.clone())?;
+        let ws_root_str = ws_dir.to_string_lossy().into_owned();
+        st.start_ws_inline(
+            WsInlineKind::NewFile,
+            ws_root_str,
+            None,
+            false,
+            "via_ui".into(),
+        );
+        st.commit_ws_inline();
+        let old_path = ws_dir.join("via_ui.md");
+        if !old_path.is_file() {
+            return Err("inline new file failed".into());
+        }
+        st.docs[0].path = Some(old_path.clone());
+        st.docs[0].app.path = Some(old_path.clone());
+        let ren = workspace::rename_entry(&old_path, "renamed_ui")?;
+        st.rebind_after_rename(&old_path, Path::new(&ren.path));
+        if !st
+            .doc()
+            .path
+            .as_ref()
+            .is_some_and(|p| p.ends_with("renamed_ui.md"))
+        {
+            return Err("rename rebind failed".into());
+        }
+        st.ws_search = "needle".into();
+        st.run_ws_search();
+        if st.ws_search_hits.len() != 3 {
+            return Err(format!("state search hits {}", st.ws_search_hits.len()).into());
         }
     }
     persist::set_config_dir(None);
