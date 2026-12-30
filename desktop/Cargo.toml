@@ -15,8 +15,6 @@ pollster = "1.0"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 arboard = "3.7"
 rfd = { version = "0.16", default-features = false }
-encoding_rs = "0.8"
-regex = "1"
 pulldown-cmark = "0.13"
 markdown = { workspace = true }
 app = { workspace = true }

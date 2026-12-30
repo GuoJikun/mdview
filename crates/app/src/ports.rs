@@ -85,16 +85,7 @@ impl FileStore for StdFileStore {
     fn save(&self, path: &Path, content: &str) -> Result<(), AppError> {
         // 按读入时的编码回写；没读过的新文件就是 UTF-8。
         let encoding = self.encoding_of(path).unwrap_or(TextEncoding::Utf8);
-        // 原子写：同目录临时文件 → 落盘 → 原子替换。
-        // 临时文件与目标同目录，保证 rename/replace 在同一卷内，是原子操作。
-        // 任一步失败都清理临时文件，且不掩盖原始错误。
-        let tmp = path.with_extension("mdview.tmp");
-        fs::write(&tmp, encode_text(content, encoding))?;
-        let replaced = atomic_replace(&tmp, path);
-        if replaced.is_err() {
-            let _ = fs::remove_file(&tmp);
-        }
-        replaced
+        support::atomic_write(path, &encode_text(content, encoding)).map_err(AppError::Io)
     }
 
     fn fingerprint(&self, path: &Path) -> Result<Fingerprint, AppError> {
@@ -118,48 +109,6 @@ impl FileStore for StdFileStore {
         modified.hash(&mut hasher);
         Ok(Fingerprint(hasher.finish()))
     }
-}
-
-/// 把临时文件原子地替换到目标路径。
-///
-/// 关键：不能是「remove 目标 → rename 临时」这种两步操作——中间窗口期里
-/// 目标文件不存在，读者会看到文件凭空消失。必须是单步、内核保证原子的替换。
-#[cfg(windows)]
-fn atomic_replace(tmp: &Path, target: &Path) -> Result<(), AppError> {
-    use std::os::windows::ffi::OsStrExt;
-
-    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
-    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        #[link_name = "MoveFileExW"]
-        fn move_file_ex_w(existing: *const u16, new: *const u16, flags: u32) -> i32;
-    }
-
-    // 路径转 UTF-16 并补 NUL 结尾（Win32 W 系列 API 要求）
-    let from: Vec<u16> = tmp.as_os_str().encode_wide().chain(Some(0)).collect();
-    let to: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
-    // SAFETY: 两个指针都指向以 NUL 结尾、调用期间有效的 UTF-16 缓冲区；
-    // flags 是有效常量组合。MOVEFILE_REPLACE_EXISTING 让内核原子覆盖目标。
-    let ok = unsafe {
-        move_file_ex_w(
-            from.as_ptr(),
-            to.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    };
-    if ok == 0 {
-        Err(AppError::Io(std::io::Error::last_os_error()))
-    } else {
-        Ok(())
-    }
-}
-
-#[cfg(not(windows))]
-fn atomic_replace(tmp: &Path, target: &Path) -> Result<(), AppError> {
-    // POSIX rename 语义：目标存在时原子替换，不存在时原子创建
-    fs::rename(tmp, target).map_err(AppError::Io)
 }
 
 /// 单元测试替身：用 RefCell 让 save 在 &self 下仍可写入。

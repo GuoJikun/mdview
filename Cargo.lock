@@ -110,6 +110,7 @@ dependencies = [
  "log",
  "markdown",
  "notify",
+ "regex",
  "support",
 ]
 
@@ -2820,14 +2821,12 @@ dependencies = [
  "arboard",
  "bytemuck",
  "cosmic-text",
- "encoding_rs",
  "glyphon",
  "image",
  "log",
  "markdown",
  "pollster",
  "pulldown-cmark",
- "regex",
  "rfd",
  "support",
  "wgpu",

@@ -190,13 +190,7 @@ pub fn save_recent(list: &[PathBuf]) -> io::Result<()> {
 }
 
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, bytes)?;
-    if let Err(err) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        fs::write(path, bytes).map_err(|e2| io::Error::new(e2.kind(), format!("{err}; {e2}")))?;
-    }
-    Ok(())
+    support::atomic_write(path, bytes)
 }
 
 fn fnv1a(bytes: &[u8]) -> u64 {

@@ -3861,7 +3861,7 @@ mod tests {
         click(&mut app, &files, 2);
         app.update(Message::Backspace, &files);
         assert_eq!(app.document.text(), "粗");
-        assert_eq!(app.parsed.blocks[0].hidden, Vec::new());
+        assert_eq!(app.parsed.blocks[0].hidden, Vec::<Range<usize>>::new());
         // 光标落在词首，而不是跳到词尾
         assert_eq!(caret_byte(&app), 0);
         // 一次事务 = 一步撤销

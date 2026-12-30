@@ -8,6 +8,7 @@
 
 ### 自绘桌面端（desktop）
 
+- 模块拆分与公共逻辑上移：`main.rs` 从 8600+ 行收敛为入口分派，桌面端拆为 `platform` / `model` / `menu` / `geometry` / `state/{files,workspace_ops,find,edit_ops,view}` / `ui/{scene,findbar,menu,dialogs,empty}` / `shell/{window,events,keyboard}` / `scenes` / `snapshot` / `selftest`；文件编码与行尾读写、原子写、文件指纹收进 `support::fs`，HTML 导出收进 `markdown::export_html`，工作区模型与查找替换算法收进 `app::workspace` / `app::find`，桌面端测试夹具改读 `desktop/tests/fixtures`，不再依赖 `src-tauri`
 - 日志落盘对齐：启动时接入 `support::logging` 滚动日志（`mdview.log` / `error.log` 各 1 MB × 5，落到程序同级 `logs/`，不可写时回落用户目录），帮助菜单新增「打开日志目录」；启动 / 自检 / 截图 / 窗口创建与关闭 / 单实例请求 / 文件打开保存导出重载 / 工作区新建重命名删除 / 图片插入 / 外部修改 / 崩溃恢复与自动保存错误写入日志，补全 `desktop/Cargo.toml` 对 `support` 与 `log` 的依赖
 - 新增窗口状态缓存插件 `desktop/src/plugins/window_state.rs`：主窗口位置 / 大小 / 最大化状态改存独立 `window-state.txt`，与共享偏好 `config.txt` 分离；读写带有限值与最小尺寸夹紧、原子替换，几何未变化不落盘
 - 多窗口与单实例：文件菜单新增「新建窗口」（`Ctrl+Shift+N`），每个窗口独立持有标签、编辑状态与 GPU 表面，可独立切换主题 / 偏好 / 工作区；关窗只关闭当前窗口，最后一个窗口关闭才退出；新窗口按当前窗口位置级联偏移；主窗口位置、尺寸、最大化状态随配置持久化并恢复；单实例通过进程级文件锁 + 本地请求目录实现，第二个进程带文件参数时通知主实例在新窗口打开该文件、不带参数时聚焦已有窗口，随后自身退出

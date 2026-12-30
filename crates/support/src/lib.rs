@@ -5,9 +5,11 @@
 //! 把日志与错误下沉到最底层的 support，三层都能用，且不引入反向依赖。
 
 pub mod error;
+pub mod fs;
 pub mod logging;
 pub mod text;
 
 pub use error::AppError;
+pub use fs::{TextFile, atomic_write, fingerprint, read_text_file, write_text_file};
 pub use logging::{LogConfig, init as init_logging, init_default as init_logging_default};
 pub use text::TextEncoding;

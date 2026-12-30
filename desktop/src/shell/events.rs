@@ -1,0 +1,631 @@
+use super::*;
+
+impl WindowApp {
+    pub(crate) fn handle_mouse_press(&mut self, window: &Arc<Window>, p: (f32, f32)) {
+        // 边缘缩放
+        if let Some(dir) = self.resize_edge() {
+            let _ = window.drag_resize_window(dir);
+            return;
+        }
+        // 确认框
+        if self.state.confirm.is_some() {
+            let hits = self.state.hits.clone();
+            for (name, r) in &hits.confirm_buttons {
+                if r.hit(p) {
+                    let a = name.clone();
+                    self.handle_confirm(&a);
+                    return;
+                }
+            }
+            return;
+        }
+        // 弹窗
+        if self.state.dialog.is_some() {
+            let hits = self.state.hits.clone();
+            for (name, r) in &hits.dialog_buttons {
+                if r.hit(p) {
+                    self.dialog_button(name);
+                    return;
+                }
+            }
+            if hits.dialog.ok.hit(p) {
+                self.state.dialog = None;
+                return;
+            }
+            if hits.dialog.reset.hit(p) {
+                self.state.prefs = Prefs::default();
+                return;
+            }
+            return;
+        }
+        // 菜单
+        if self.state.menu_open.is_some() {
+            let hits = self.state.hits.clone();
+            for r in &hits.submenu_rows {
+                if r.rect.hit(p) {
+                    if !r.action.is_empty() {
+                        let a = r.action.clone();
+                        self.state.menu_open = None;
+                        self.state.sub_open = None;
+                        self.run_action(&a);
+                    }
+                    return;
+                }
+            }
+            for r in &hits.menu_rows {
+                if r.rect.hit(p) {
+                    if let Some(_) = r.sub {
+                        let idx = r.idx;
+                        self.state.sub_open = if self.state.sub_open == Some(idx) {
+                            None
+                        } else {
+                            Some(idx)
+                        };
+                    } else if !r.action.is_empty() {
+                        let a = r.action.clone();
+                        self.state.menu_open = None;
+                        self.state.sub_open = None;
+                        self.run_action(&a);
+                    }
+                    return;
+                }
+            }
+            let on_menu_button = hits.menu_buttons.iter().any(|(_, r)| r.hit(p));
+            if !hits.menu_popup.hit(p) && !hits.submenu.hit(p) && !on_menu_button {
+                self.state.menu_open = None;
+                self.state.sub_open = None;
+                return;
+            }
+        }
+        // 标题栏按钮
+        if self.state.hits.tb_min.hit(p) {
+            window.set_minimized(true);
+            return;
+        }
+        if self.state.hits.tb_max.hit(p) {
+            window.set_maximized(!window.is_maximized());
+            return;
+        }
+        if self.state.hits.tb_close.hit(p) {
+            self.request_close();
+            return;
+        }
+        for (menu, r) in self.state.hits.menu_buttons.clone() {
+            if r.hit(p) {
+                if self.state.menu_open == Some(menu) {
+                    self.state.menu_open = None;
+                } else {
+                    self.state.menu_open = Some(menu);
+                }
+                self.state.sub_open = None;
+                self.state.find_menu_open = false;
+                return;
+            }
+        }
+        if p.1 < TITLE_H {
+            let now = Instant::now();
+            if let Some(t) = self.last_title_click {
+                if now.duration_since(t) < Duration::from_millis(350) {
+                    window.set_maximized(!window.is_maximized());
+                    self.last_title_click = None;
+                    return;
+                }
+            }
+            self.last_title_click = Some(now);
+            let _ = window.drag_window();
+            return;
+        }
+        // 标签栏
+        for (i, tab_r, close_r) in self.state.hits.tabs.clone() {
+            if close_r.hit(p) {
+                self.state.request_close_doc(i);
+                return;
+            }
+            if tab_r.hit(p) {
+                self.state.switch_doc(i);
+                return;
+            }
+        }
+        if self.state.hits.tab_new.hit(p) {
+            self.state.new_tab();
+            return;
+        }
+        // 表格工具条
+        for (action, r) in self.state.hits.table_buttons.clone() {
+            if r.hit(p) {
+                let a = action.clone();
+                self.state.table_op(&a);
+                self.invalidate();
+                return;
+            }
+        }
+        // 查找栏
+        if self.state.find_open && self.handle_find_click(p) {
+            return;
+        }
+        // 侧栏：工作区头部 / 搜索 / 目录树 / 搜索结果
+        if self.state.ws_root.is_some() {
+            let hits = self.state.hits.clone();
+            for (action, r) in &hits.ws_head_buttons {
+                if r.hit(p) {
+                    match action.as_str() {
+                        "new-file" => {
+                            self.state.focus_field = FocusField::Doc;
+                            if let Some(root) = self.state.ws_root.as_ref().map(|r| r.path.clone())
+                            {
+                                self.state.start_ws_inline(
+                                    WsInlineKind::NewFile,
+                                    root,
+                                    None,
+                                    false,
+                                    String::new(),
+                                );
+                            }
+                        }
+                        "new-folder" => {
+                            self.state.focus_field = FocusField::Doc;
+                            if let Some(root) = self.state.ws_root.as_ref().map(|r| r.path.clone())
+                            {
+                                self.state.start_ws_inline(
+                                    WsInlineKind::NewFolder,
+                                    root,
+                                    None,
+                                    false,
+                                    String::new(),
+                                );
+                            }
+                        }
+                        "refresh" => self.state.refresh_workspace(),
+                        "reveal-root" => {
+                            if let Some(root) = self.state.ws_root.as_ref().map(|r| r.path.clone())
+                            {
+                                if !open_dir(Path::new(&root)) {
+                                    self.state.toast("无法打开目录");
+                                }
+                            }
+                        }
+                        "close" => {
+                            self.state.ws_root = None;
+                            self.state.ws_inline = None;
+                            self.state.ws_search.clear();
+                            self.state.ws_search_hits.clear();
+                            self.state.ws_search_truncated = false;
+                            self.state.ws_search_pending = None;
+                            self.state.ws_scroll = 0;
+                            self.state.focus_field = FocusField::Doc;
+                        }
+                        _ => {}
+                    }
+                    self.invalidate();
+                    return;
+                }
+            }
+            if hits.ws_search.hit(p) {
+                self.state.focus_field = FocusField::WorkspaceSearch;
+                self.state.ws_inline = None;
+                self.invalidate();
+                return;
+            }
+            if hits.ws_search_case.hit(p) {
+                self.state.ws_search_case = !self.state.ws_search_case;
+                if !self.state.ws_search.trim().is_empty() {
+                    self.state.ws_search_pending = Some(Instant::now() - Duration::from_secs(1));
+                }
+                self.invalidate();
+                return;
+            }
+            if hits.ws_inline_input.hit(p) {
+                return;
+            }
+            if self.state.ws_inline.is_some() {
+                self.state.ws_inline = None;
+            }
+            for (action, path, is_dir, r) in &hits.ws_row_actions {
+                if r.hit(p) {
+                    self.state.focus_field = FocusField::Doc;
+                    match action.as_str() {
+                        "new-file" | "new-folder" => {
+                            let expanded = self
+                                .state
+                                .ws_rows()
+                                .iter()
+                                .find(|row| workspace::same_path(&row.path, path))
+                                .map(|row| row.expanded)
+                                .unwrap_or(false);
+                            if !expanded {
+                                self.state.toggle_ws_node(path);
+                            }
+                            let kind = if action == "new-file" {
+                                WsInlineKind::NewFile
+                            } else {
+                                WsInlineKind::NewFolder
+                            };
+                            self.state.start_ws_inline(
+                                kind,
+                                path.clone(),
+                                None,
+                                true,
+                                String::new(),
+                            );
+                        }
+                        "rename" => {
+                            let name = Path::new(path)
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default();
+                            self.state.start_ws_inline(
+                                WsInlineKind::Rename,
+                                path.clone(),
+                                Some(path.clone()),
+                                *is_dir,
+                                name,
+                            );
+                        }
+                        "reveal" => {
+                            if !reveal_path(Path::new(path)) {
+                                self.state.toast("无法在文件管理器中显示");
+                            }
+                        }
+                        "delete" => {
+                            let name = Path::new(path)
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| path.clone());
+                            self.state.request_delete_ws(path.clone(), name, *is_dir);
+                        }
+                        _ => {}
+                    }
+                    self.invalidate();
+                    return;
+                }
+            }
+            for (idx, r) in &hits.ws_hits {
+                if r.hit(p) {
+                    if let Some(hit) = self.state.ws_search_hits.get(*idx).cloned() {
+                        self.state.open_path(PathBuf::from(&hit.path));
+                        let doc = self.state.doc_mut();
+                        doc.select_bytes(hit.byte, hit.byte);
+                        doc.clamp();
+                        self.state.scroll_to_source(hit.byte);
+                        self.state.scroll_to_caret = true;
+                        self.state.focus_field = FocusField::Doc;
+                    }
+                    self.invalidate();
+                    return;
+                }
+            }
+            for (row, r) in &hits.ws_rows {
+                if r.hit(p) {
+                    self.state.focus_field = FocusField::Doc;
+                    if row.dir {
+                        self.state.toggle_ws_node(&row.path);
+                    } else {
+                        self.state.open_path(PathBuf::from(&row.path));
+                    }
+                    self.invalidate();
+                    return;
+                }
+            }
+        }
+        // 侧栏大纲
+        for (i, r, y) in self.state.hits.outline.clone() {
+            if r.hit(p) {
+                self.state.outline_active = i;
+                let max = self.state.max_scroll();
+                self.state.doc_mut().scroll_y = (y - 80.0).clamp(0.0, max);
+                return;
+            }
+        }
+        if self.state.hits.empty_new.hit(p) {
+            self.run_action("new-file");
+            return;
+        }
+        if self.state.hits.empty_open.hit(p) {
+            self.run_action("open-file");
+            return;
+        }
+        if self.state.hits.empty_folder.hit(p) {
+            self.run_action("open-folder");
+            return;
+        }
+        // 文档区
+        let g = self.state.geom();
+        let doc_rect = Rect::new(
+            g.sidebar_w,
+            g.body_top,
+            g.w - g.sidebar_w,
+            g.body_bottom - g.body_top,
+        );
+        if doc_rect.hit(p) && self.state.mode == Mode::Reading {
+            if let Some(src) = hit_doc(&self.state, p) {
+                if let Some(link) = doc::link_at(&self.state.doc().text, src) {
+                    if !link.is_image && !open_url(&link.url) {
+                        self.state.toast("无法打开链接");
+                        self.invalidate();
+                    }
+                }
+            }
+            return;
+        }
+        if doc_rect.hit(p) && self.state.mode != Mode::Reading {
+            self.state.focus_field = FocusField::Doc;
+            self.state.find_menu_open = false;
+            self.desired_x = None;
+            // 编辑态 Ctrl/Cmd+Click 打开外链（单击仍落光标）
+            if self.modifiers.control_key() || self.modifiers.super_key() {
+                if let Some(src) = hit_doc(&self.state, p) {
+                    if let Some(link) = doc::link_at(&self.state.doc().text, src) {
+                        if !link.is_image {
+                            if !open_url(&link.url) {
+                                self.state.toast("无法打开链接");
+                                self.invalidate();
+                            }
+                            return;
+                        }
+                    }
+                }
+            }
+            if let Some(src) = hit_doc(&self.state, p) {
+                let now = Instant::now();
+                let double = self.state.last_click.is_some_and(|(t, pos)| {
+                    now.duration_since(t) < Duration::from_millis(400) && pos == src
+                });
+                let shift = self.modifiers.shift_key();
+                let doc = self.state.doc_mut();
+                if double {
+                    let (a, b) = word_range(&doc.text, src);
+                    doc.select_bytes(a, b);
+                    doc.clamp();
+                    self.state.last_click = None;
+                } else {
+                    doc.click_byte(src, shift);
+                    doc.clamp();
+                }
+                self.state.mouse_selecting = true;
+            }
+        }
+    }
+
+    pub(crate) fn handle_ime(&mut self, ime: Ime) {
+        match ime {
+            Ime::Enabled => self.state.ime_enabled = true,
+            Ime::Disabled => {
+                self.state.ime_enabled = false;
+                self.state.preedit.clear();
+                let doc = self.state.doc_mut();
+                if doc.app.composing {
+                    doc.send(Message::CompositionCancel);
+                }
+            }
+            Ime::Preedit(text, _) => {
+                let editing_doc = self.state.mode != Mode::Reading
+                    && self.state.focus_field == FocusField::Doc
+                    && self.state.dialog.is_none();
+                if editing_doc && !text.is_empty() {
+                    let doc = self.state.doc_mut();
+                    if !doc.source_active && !doc.app.composing {
+                        doc.send(Message::CompositionStart);
+                    }
+                }
+                self.state.preedit = text;
+            }
+            Ime::Commit(text) => {
+                self.state.preedit.clear();
+                self.desired_x = None;
+                if self.state.dialog.is_some() {
+                    return;
+                }
+                if let Some(inl) = self.state.ws_inline.as_mut() {
+                    inl.value.push_str(&text);
+                    self.invalidate();
+                    return;
+                }
+                if self.state.focus_field == FocusField::WorkspaceSearch
+                    && self.state.ws_root.is_some()
+                {
+                    self.state.ws_search.push_str(&text);
+                    self.state.ws_search_pending = Some(Instant::now());
+                    self.invalidate();
+                    return;
+                }
+                if self.state.find_open && self.state.focus_field != FocusField::Doc {
+                    let field = if self.state.focus_field == FocusField::Find {
+                        &mut self.state.find
+                    } else {
+                        &mut self.state.replace
+                    };
+                    field.text.push_str(&text);
+                    self.state.match_cursor = 0;
+                } else if self.state.mode != Mode::Reading {
+                    self.state.focus_field = FocusField::Doc;
+                    let doc = self.state.doc_mut();
+                    if doc.source_active {
+                        doc.insert_text(&text);
+                    } else if doc.app.composing {
+                        doc.send(Message::CompositionCommit { text });
+                        doc.clamp();
+                    } else {
+                        doc.send(Message::InsertText { text });
+                        doc.clamp();
+                    }
+                    self.state.scroll_to_caret = true;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn handle_wheel(&mut self, delta: MouseScrollDelta, p: (f32, f32)) {
+        let g = self.state.geom();
+        if p.0 >= g.sidebar_w && p.1 >= g.body_top && p.1 <= g.body_bottom {
+            let dy = match delta {
+                MouseScrollDelta::LineDelta(_, y) => -y * 48.0,
+                MouseScrollDelta::PixelDelta(pos) => -pos.y as f32 / self.state.scale,
+            };
+            self.state.scroll_by(dy);
+        } else if p.0 < g.sidebar_w && p.1 >= g.body_top && p.1 <= g.body_bottom {
+            // 侧栏工作区文件列表滚动
+            let step = match delta {
+                MouseScrollDelta::LineDelta(_, y) => y,
+                MouseScrollDelta::PixelDelta(pos) => pos.y as f32 / 40.0,
+            };
+            if self.state.ws_root.is_some() {
+                let query = self.state.ws_search.trim().to_string();
+                let n = if query.is_empty() {
+                    self.state.ws_rows().len()
+                } else {
+                    self.state.ws_search_hits.len()
+                };
+                if n > 0 {
+                    let visible = self.state.ws_visible_rows().max(1);
+                    let max = n.saturating_sub(visible) as isize;
+                    let dir = if step < 0.0 {
+                        1
+                    } else if step > 0.0 {
+                        -1
+                    } else {
+                        0
+                    };
+                    let cur = self.state.ws_scroll as isize;
+                    self.state.ws_scroll = (cur + dir).clamp(0, max) as usize;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn handle_window_event(&mut self, event: WindowEvent) {
+        let Some(window) = self.window.clone() else {
+            return;
+        };
+        match event {
+            WindowEvent::CloseRequested => self.request_close(),
+            WindowEvent::Resized(size) => {
+                let scale = window.scale_factor() as f32;
+                self.state.scale = scale;
+                let maximized = window.is_maximized();
+                if maximized {
+                    self.state.window_maximized = true;
+                } else {
+                    self.state.window_maximized = false;
+                    self.state.window_size =
+                        (size.width as f32 / scale, size.height as f32 / scale);
+                }
+                if let Some(gpu) = &mut self.gpu {
+                    gpu.resize(size.width, size.height);
+                }
+                self.invalidate();
+            }
+            WindowEvent::Moved(pos) => {
+                if !window.is_maximized() {
+                    let scale = window.scale_factor() as f32;
+                    self.state.window_pos = Some((pos.x as f32 / scale, pos.y as f32 / scale));
+                }
+            }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                let scale = scale_factor as f32;
+                self.state.scale = scale;
+                let size = window.inner_size();
+                if !self.state.window_maximized && !window.is_maximized() {
+                    self.state.window_size =
+                        (size.width as f32 / scale, size.height as f32 / scale);
+                }
+                if let Some(gpu) = &mut self.gpu {
+                    gpu.resize(size.width, size.height);
+                }
+                self.invalidate();
+            }
+            WindowEvent::ThemeChanged(theme) => {
+                self.state.system_dark = theme == winit::window::Theme::Dark;
+                self.invalidate();
+            }
+            WindowEvent::ModifiersChanged(m) => {
+                self.modifiers = m.state();
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor_physical = (position.x, position.y);
+                let sc = self.state.scale as f64;
+                self.cursor = ((position.x / sc) as f32, (position.y / sc) as f32);
+                if self.state.mouse_selecting && self.state.mode != Mode::Reading {
+                    let p = self.cursor;
+                    let g = self.state.geom();
+                    if p.0 >= g.sidebar_w && p.1 >= g.body_top && p.1 <= g.body_bottom {
+                        if let Some(src) = hit_doc(&self.state, p) {
+                            let doc = self.state.doc_mut();
+                            doc.click_byte(src, true);
+                            doc.clamp();
+                        }
+                    }
+                    self.invalidate();
+                }
+                self.update_cursor_icon(&window);
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                if button != MouseButton::Left {
+                    return;
+                }
+                match state {
+                    ElementState::Pressed => {
+                        let p = self.cursor;
+                        // 空白标题栏区域开始拖动窗口：内容没有变化，不触发重新排版 / 重传 GPU 缓冲
+                        let on_title_drag_area = p.1 < TITLE_H
+                            && self.state.dialog.is_none()
+                            && self.state.menu_open.is_none()
+                            && !self.state.hits.tb_min.hit(p)
+                            && !self.state.hits.tb_max.hit(p)
+                            && !self.state.hits.tb_close.hit(p)
+                            && !self.state.hits.menu_buttons.iter().any(|(_, r)| r.hit(p));
+                        self.handle_mouse_press(&window, p);
+                        if on_title_drag_area {
+                            // drag_window 已交给系统；不要因为一次重绘阻塞拖动
+                        } else {
+                            self.invalidate();
+                        }
+                    }
+                    ElementState::Released => {
+                        self.state.mouse_selecting = false;
+                    }
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let p = self.cursor;
+                self.handle_wheel(delta, p);
+                self.invalidate();
+            }
+            WindowEvent::Focused(false) => {
+                self.state.mouse_selecting = false;
+            }
+            WindowEvent::HoveredFile(_) => {
+                self.state.drag_hover = true;
+                self.invalidate();
+            }
+            WindowEvent::HoveredFileCancelled => {
+                self.state.drag_hover = false;
+                self.invalidate();
+            }
+            WindowEvent::DroppedFile(path) => {
+                self.state.drag_hover = false;
+                if path.is_dir() {
+                    self.state.open_folder(path);
+                } else if is_markdown(&path) {
+                    self.state.open_path(path);
+                } else {
+                    self.state.toast("只支持拖入 Markdown / 文本文件或文件夹");
+                }
+                self.invalidate();
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                if event.state == ElementState::Pressed {
+                    self.handle_key(&event);
+                    self.invalidate();
+                }
+            }
+            WindowEvent::Ime(ime) => {
+                self.handle_ime(ime);
+                self.invalidate();
+            }
+            WindowEvent::RedrawRequested => {
+                self.redraw();
+            }
+            _ => {}
+        }
+    }
+}

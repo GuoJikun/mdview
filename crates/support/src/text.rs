@@ -45,6 +45,53 @@ impl TextEncoding {
     pub fn is_utf8(self) -> bool {
         matches!(self, Self::Utf8 | Self::Utf8Bom)
     }
+
+    /// 崩溃备份 / 持久化里使用的短标签（兼容旧格式 `utf8` / `utf8bom`）。
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::Utf8 => "utf8",
+            Self::Utf8Bom => "utf8bom",
+            Self::Gb18030 => "gb18030",
+        }
+    }
+
+    /// 从持久化标签恢复编码；未知值一律回落到 UTF-8。
+    pub fn from_tag(tag: &str) -> Self {
+        match tag {
+            "utf8bom" | "utf-8-bom" => Self::Utf8Bom,
+            "gb18030" => Self::Gb18030,
+            _ => Self::Utf8,
+        }
+    }
+}
+
+/// 把任意字节偏移夹到合法的 UTF-8 字符边界（向前退到边界）。
+pub fn clamp_char_boundary(s: &str, mut i: usize) -> usize {
+    i = i.min(s.len());
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+/// 前一个字符的起始字节边界。
+pub fn prev_char_boundary(s: &str, i: usize) -> usize {
+    let mut p = i.saturating_sub(1).min(s.len());
+    while p > 0 && !s.is_char_boundary(p) {
+        p -= 1;
+    }
+    p
+}
+
+/// 后一个字符的起始字节边界。
+pub fn next_char_boundary(s: &str, i: usize) -> usize {
+    let mut n = i.min(s.len());
+    loop {
+        n += 1;
+        if n >= s.len() || s.is_char_boundary(n) {
+            return n.min(s.len());
+        }
+    }
 }
 
 /// UTF-8 BOM 的三个字节。

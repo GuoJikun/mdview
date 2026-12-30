@@ -1,0 +1,316 @@
+use crate::render::{LAYER_BASE, LAYER_MODAL, LAYER_POPUP, Scene, TextDraw};
+use crate::theme::{Palette, Rgba, gc, hex, hexa, white};
+use glyphon::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Weight, Wrap};
+
+use crate::doc::{self, FontKind, map_disp_range_to_src};
+use crate::edit;
+use crate::geometry::*;
+use crate::menu::*;
+use crate::model::*;
+use crate::state::*;
+use app::workspace;
+use support::TextEncoding;
+
+mod dialogs;
+mod empty;
+mod findbar;
+mod menu;
+mod scene;
+
+pub(crate) use dialogs::{paint_confirm, paint_dialog};
+pub(crate) use empty::paint_empty_state;
+pub(crate) use findbar::paint_findbar;
+pub(crate) use menu::paint_menu;
+pub(crate) use scene::paint_scene;
+
+#[derive(Clone, Default)]
+pub(crate) struct FindHits {
+    pub(crate) bar: Rect,
+    pub(crate) expand: Rect,
+    pub(crate) field: Rect,
+    pub(crate) case: Rect,
+    pub(crate) word: Rect,
+    pub(crate) regex: Rect,
+    pub(crate) prev: Rect,
+    pub(crate) next: Rect,
+    pub(crate) more: Rect,
+    pub(crate) close: Rect,
+    pub(crate) replace_field: Rect,
+    pub(crate) preserve: Rect,
+    pub(crate) replace_one: Rect,
+    pub(crate) replace_all: Rect,
+}
+
+#[derive(Clone)]
+pub(crate) struct MenuRowHit {
+    pub(crate) rect: Rect,
+    pub(crate) action: String,
+    pub(crate) sub: Option<SubKind>,
+    pub(crate) idx: usize,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct DialogHits {
+    pub(crate) ok: Rect,
+    pub(crate) reset: Rect,
+    pub(crate) card: Rect,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct UiHits {
+    pub(crate) menu_buttons: Vec<(MenuId, Rect)>,
+    pub(crate) tb_min: Rect,
+    pub(crate) tb_max: Rect,
+    pub(crate) tb_close: Rect,
+    pub(crate) tabs: Vec<(usize, Rect, Rect)>,
+    pub(crate) tab_new: Rect,
+    pub(crate) outline: Vec<(usize, Rect, f32)>,
+    pub(crate) ws_head_buttons: Vec<(String, Rect)>,
+    pub(crate) ws_search: Rect,
+    pub(crate) ws_search_case: Rect,
+    pub(crate) ws_rows: Vec<(workspace::Row, Rect)>,
+    pub(crate) ws_row_actions: Vec<(String, String, bool, Rect)>,
+    pub(crate) ws_hits: Vec<(usize, Rect)>,
+    pub(crate) ws_inline_input: Rect,
+    pub(crate) empty_new: Rect,
+    pub(crate) empty_open: Rect,
+    pub(crate) empty_folder: Rect,
+    pub(crate) find: FindHits,
+    pub(crate) menu_popup: Rect,
+    pub(crate) menu_rows: Vec<MenuRowHit>,
+    pub(crate) submenu: Rect,
+    pub(crate) submenu_rows: Vec<MenuRowHit>,
+    pub(crate) dialog: DialogHits,
+    pub(crate) dialog_buttons: Vec<(String, Rect)>,
+    pub(crate) find_menu_item: Rect,
+    pub(crate) confirm_buttons: Vec<(String, Rect)>,
+    pub(crate) table_buttons: Vec<(String, Rect)>,
+}
+
+pub(crate) struct Painter<'a> {
+    pub(crate) scene: Scene,
+    pub(crate) fs: &'a mut FontSystem,
+    pub(crate) pal: Palette,
+}
+
+impl<'a> Painter<'a> {
+    pub(crate) fn new(scene: Scene, fs: &'a mut FontSystem, pal: Palette) -> Self {
+        Self { scene, fs, pal }
+    }
+
+    pub(crate) fn rect(&mut self, layer: usize, x: f32, y: f32, w: f32, h: f32, c: Rgba) {
+        self.scene.rect(layer, x, y, w, h, c.to_array());
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn line(
+        &mut self,
+        layer: usize,
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+        width: f32,
+        c: Rgba,
+    ) {
+        self.scene.line(layer, x1, y1, x2, y2, width, c.to_array());
+    }
+    pub(crate) fn rrect(
+        &mut self,
+        layer: usize,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        c: Rgba,
+    ) {
+        self.scene
+            .rounded_rect(layer, x, y, w, h, radius, c.to_array());
+    }
+    pub(crate) fn border_rect(
+        &mut self,
+        layer: usize,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        bw: f32,
+        border: Rgba,
+        fill: Rgba,
+    ) {
+        self.scene.border_rect(
+            layer,
+            x,
+            y,
+            w,
+            h,
+            radius,
+            bw,
+            border.to_array(),
+            fill.to_array(),
+        );
+    }
+
+    pub(crate) fn ui_font(
+        &self,
+        size: f32,
+        weight: Weight,
+        family: Family<'static>,
+    ) -> (Metrics, Attrs<'static>) {
+        let lh = (size * 1.38).max(size + 2.0);
+        (
+            Metrics::new(size, lh),
+            Attrs::new().family(family).weight(weight),
+        )
+    }
+
+    /// 单行 UI 文本；返回逻辑宽度。y 是文本行顶部。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn text_at(
+        &mut self,
+        layer: usize,
+        text: &str,
+        x: f32,
+        y: f32,
+        size: f32,
+        weight: Weight,
+        color: Rgba,
+        family: Family<'static>,
+        clip: Option<[f32; 4]>,
+    ) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        let (metrics, attrs) = self.ui_font(size, weight, family);
+        let mut buf = Buffer::new(self.fs, metrics);
+        buf.set_wrap(Wrap::None);
+        buf.set_text(text, &attrs.color(gc(color)), Shaping::Advanced, None);
+        buf.shape_until_scroll(self.fs, false);
+        let mut width = 0.0f32;
+        for run in buf.layout_runs() {
+            width = width.max(run.line_w);
+        }
+        self.scene.text(
+            layer,
+            TextDraw {
+                buffer: buf,
+                left: x,
+                top: y,
+                clip,
+                color: gc(color),
+            },
+        );
+        width
+    }
+
+    pub(crate) fn text(
+        &mut self,
+        layer: usize,
+        text: &str,
+        x: f32,
+        y: f32,
+        size: f32,
+        weight: Weight,
+        color: Rgba,
+        clip: Option<[f32; 4]>,
+    ) -> f32 {
+        self.text_at(
+            layer,
+            text,
+            x,
+            y,
+            size,
+            weight,
+            color,
+            Family::SansSerif,
+            clip,
+        )
+    }
+
+    pub(crate) fn measure(
+        &mut self,
+        text: &str,
+        size: f32,
+        weight: Weight,
+        family: Family<'static>,
+    ) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        let (metrics, attrs) = self.ui_font(size, weight, family);
+        let mut buf = Buffer::new(self.fs, metrics);
+        buf.set_wrap(Wrap::None);
+        buf.set_text(text, &attrs, Shaping::Advanced, None);
+        buf.shape_until_scroll(self.fs, false);
+        let mut width = 0.0f32;
+        for run in buf.layout_runs() {
+            width = width.max(run.line_w);
+        }
+        width
+    }
+
+    pub(crate) fn line_h(size: f32) -> f32 {
+        (size * 1.38).max(size + 2.0)
+    }
+
+    pub(crate) fn text_center_y(
+        &mut self,
+        layer: usize,
+        text: &str,
+        x: f32,
+        cy: f32,
+        size: f32,
+        weight: Weight,
+        color: Rgba,
+        family: Family<'static>,
+        clip: Option<[f32; 4]>,
+    ) -> f32 {
+        let top = cy - Self::line_h(size) * 0.5;
+        self.text_at(layer, text, x, top, size, weight, color, family, clip)
+    }
+
+    pub(crate) fn chip(&mut self, layer: usize, x: f32, y: f32, text: &str, primary: bool) -> f32 {
+        let (size, weight) = (11.0, Weight::NORMAL);
+        let w = self.measure(text, size, weight, Family::Monospace);
+        let box_w = w + 12.0;
+        let h = 19.0;
+        let border = if primary {
+            white().with_a(0.35)
+        } else {
+            self.pal.border
+        };
+        let fg = if primary { white() } else { self.pal.muted };
+        self.rrect(layer, x, y, box_w, h, 4.0, Rgba::new(0.0, 0.0, 0.0, 0.0));
+        self.scene.rounded_rect(
+            layer,
+            x,
+            y,
+            box_w,
+            h,
+            4.0,
+            Rgba::new(0.0, 0.0, 0.0, 0.0).to_array(),
+        );
+        // 细边框：外框 + 内填充
+        let fill = if primary {
+            self.pal.accent
+        } else {
+            self.pal.control
+        };
+        self.border_rect(layer, x, y, box_w, h, 4.0, 1.0, border, fill);
+        self.text_center_y(
+            layer,
+            text,
+            x + 6.0,
+            y + h * 0.5,
+            size,
+            weight,
+            fg,
+            Family::Monospace,
+            None,
+        );
+        box_w
+    }
+}
+
+// ---- 场景构建 --------------------------------------------------------------

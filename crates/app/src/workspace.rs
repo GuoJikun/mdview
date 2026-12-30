@@ -293,16 +293,7 @@ const SEARCH_MAX_DEPTH: usize = 16;
 const SEARCH_MAX_BYTES: u64 = 8 * 1024 * 1024;
 
 fn decode_text(bytes: &[u8]) -> String {
-    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
-        return String::from_utf8_lossy(rest).into_owned();
-    }
-    match std::str::from_utf8(bytes) {
-        Ok(t) => t.to_string(),
-        Err(_) => {
-            let (s, _, _) = encoding_rs::GB18030.decode(bytes);
-            s.into_owned()
-        }
-    }
+    support::text::decode(bytes).0
 }
 
 pub fn search(root: &Path, query: &str, case_sensitive: bool) -> Result<SearchResult, String> {

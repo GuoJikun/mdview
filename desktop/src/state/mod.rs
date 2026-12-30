@@ -1,0 +1,424 @@
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use app::Message;
+use app::workspace;
+use glyphon::FontSystem;
+use winit::event_loop::EventLoopProxy;
+use winit::window::WindowId;
+
+use crate::doc::{DocLayout, FontKind};
+use crate::geometry::{Geom, Rect, geom};
+use crate::menu::MenuId;
+use crate::model::*;
+use crate::persist;
+use crate::span_layout;
+use crate::theme::Palette;
+use crate::ui::UiHits;
+use support::TextEncoding;
+
+mod edit_ops;
+mod files;
+mod find;
+pub(crate) mod view;
+mod workspace_ops;
+
+pub(crate) struct State {
+    pub(crate) docs: Vec<Doc>,
+    pub(crate) active: usize,
+    pub(crate) mode: Mode,
+    pub(crate) theme: ThemeMode,
+    pub(crate) system_dark: bool,
+    pub(crate) prefs: Prefs,
+    pub(crate) menu_open: Option<MenuId>,
+    pub(crate) sub_open: Option<usize>,
+    pub(crate) dialog: Option<DialogKind>,
+    pub(crate) confirm: Option<ConfirmState>,
+    pub(crate) pending_recovery: Vec<persist::RecoveredBackup>,
+    pub(crate) drag_hover: bool,
+    pub(crate) find_open: bool,
+    pub(crate) replace_open: bool,
+    pub(crate) find_menu_open: bool,
+    pub(crate) find: InputField,
+    pub(crate) replace: InputField,
+    pub(crate) case_sensitive: bool,
+    pub(crate) whole_word: bool,
+    pub(crate) regex_mode: bool,
+    pub(crate) preserve_case: bool,
+    pub(crate) find_scope: Option<Range<usize>>,
+    pub(crate) match_cursor: usize,
+    pub(crate) focus_field: FocusField,
+    pub(crate) ws_root: Option<workspace::Node>,
+    pub(crate) ws_scroll: usize,
+    pub(crate) ws_truncated: bool,
+    pub(crate) ws_inline: Option<WsInline>,
+    pub(crate) ws_search: String,
+    pub(crate) ws_search_case: bool,
+    pub(crate) ws_search_hits: Vec<workspace::SearchHit>,
+    pub(crate) ws_search_truncated: bool,
+    pub(crate) ws_search_pending: Option<Instant>,
+    pub(crate) recent: Vec<PathBuf>,
+    pub(crate) toast: String,
+    pub(crate) toast_until: Option<Instant>,
+    pub(crate) toast_gen: u64,
+    pub(crate) event_proxy: Option<EventLoopProxy<AppEvent>>,
+    pub(crate) event_window: Option<WindowId>,
+    pub(crate) outline_active: usize,
+    pub(crate) layout: Option<DocLayout>,
+    pub(crate) preedit: String,
+    pub(crate) ime_enabled: bool,
+    pub(crate) mouse_selecting: bool,
+    pub(crate) last_click: Option<(Instant, usize)>,
+    pub(crate) scroll_to_caret: bool,
+    pub(crate) hits: UiHits,
+    pub(crate) window_size: (f32, f32),
+    pub(crate) window_pos: Option<(f32, f32)>,
+    pub(crate) window_maximized: bool,
+    pub(crate) scale: f32,
+}
+
+impl State {
+    pub(crate) fn new() -> Self {
+        let mut state = Self {
+            docs: Vec::new(),
+            active: 0,
+            mode: Mode::Wysiwyg,
+            theme: ThemeMode::System,
+            system_dark: false,
+            prefs: Prefs::default(),
+            menu_open: None,
+            sub_open: None,
+            dialog: None,
+            confirm: None,
+            pending_recovery: Vec::new(),
+            drag_hover: false,
+            find_open: false,
+            replace_open: false,
+            find_menu_open: false,
+            find: InputField::new(),
+            replace: InputField::new(),
+            case_sensitive: false,
+            whole_word: false,
+            regex_mode: false,
+            preserve_case: false,
+            find_scope: None,
+            match_cursor: 0,
+            focus_field: FocusField::Doc,
+            ws_root: None,
+            ws_scroll: 0,
+            ws_truncated: false,
+            ws_inline: None,
+            ws_search: String::new(),
+            ws_search_case: false,
+            ws_search_hits: Vec::new(),
+            ws_search_truncated: false,
+            ws_search_pending: None,
+            recent: Vec::new(),
+            toast: String::new(),
+            toast_until: None,
+            toast_gen: 0,
+            event_proxy: None,
+            event_window: None,
+            outline_active: 0,
+            layout: None,
+            preedit: String::new(),
+            ime_enabled: false,
+            mouse_selecting: false,
+            last_click: None,
+            scroll_to_caret: false,
+            hits: UiHits::default(),
+            window_size: (1200.0, 820.0),
+            window_pos: None,
+            window_maximized: false,
+            scale: 1.0,
+        };
+        let id = state.alloc_id();
+        state.docs.push(Doc::untitled(id));
+        state
+    }
+
+    pub(crate) fn alloc_id(&mut self) -> u64 {
+        NEXT_DOC_ID.fetch_add(1, Ordering::Relaxed)
+    }
+    pub(crate) fn active_index(&self) -> usize {
+        self.active.min(self.docs.len().saturating_sub(1))
+    }
+    pub(crate) fn doc(&self) -> &Doc {
+        &self.docs[self.active_index()]
+    }
+    pub(crate) fn doc_mut(&mut self) -> &mut Doc {
+        let i = self.active_index();
+        &mut self.docs[i]
+    }
+    pub(crate) fn set_mode(&mut self, mode: Mode) {
+        self.mode = mode;
+        let idx = self.active_index();
+        if let Some(doc) = self.docs.get_mut(idx) {
+            doc.set_view_mode(mode);
+        }
+    }
+    pub(crate) fn effective_dark(&self) -> bool {
+        match self.theme {
+            ThemeMode::System => self.system_dark,
+            ThemeMode::Light => false,
+            ThemeMode::Dark => true,
+        }
+    }
+    pub(crate) fn window_title(&self) -> String {
+        let d = self.doc();
+        format!(
+            "{}{} — {}",
+            d.name(),
+            if d.dirty() { " ●" } else { "" },
+            APP_NAME
+        )
+    }
+    pub(crate) fn geom(&self) -> Geom {
+        geom(self, self.window_size.0, self.window_size.1)
+    }
+    pub(crate) fn rebuild_layout(&mut self, fs: &mut FontSystem) {
+        let g = self.geom();
+        let pal = Palette::new(self.effective_dark());
+        let reading = self.mode == Mode::Reading;
+        let source_mode = self.mode == Mode::Source;
+        // 未保存的文档退到进程当前目录解析相对图片路径
+        let base_dir = self
+            .doc()
+            .path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(|p| p.to_path_buf())
+            .or_else(|| std::env::current_dir().ok());
+        let cfg = span_layout::Config {
+            content_width: g.content_w.max(120.0),
+            font_size: self.prefs.font_size,
+            reading,
+            source_mode,
+            palette: &pal,
+            font_kind: self.prefs.font,
+            base_dir: base_dir.as_deref(),
+        };
+        let layout = {
+            let doc = self.doc();
+            span_layout::build_layout(&doc.text, &doc.app.parsed, fs, &cfg)
+        };
+        self.layout = Some(layout);
+    }
+    /// Toast 提示：显示 3 秒后自动收起。
+    pub(crate) fn toast(&mut self, s: impl Into<String>) {
+        self.toast = s.into();
+        self.toast_until = Some(Instant::now() + Duration::from_secs(3));
+        self.toast_gen = self.toast_gen.wrapping_add(1);
+        let token = self.toast_gen;
+        if let (Some(proxy), Some(window)) = (&self.event_proxy, self.event_window) {
+            let proxy = proxy.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(3));
+                let _ = proxy.send_event(AppEvent::ToastExpired { window, token });
+            });
+        }
+    }
+    /// 到了截止时间就收起 Toast；返回是否真的收起了。
+    pub(crate) fn expire_toast(&mut self, now: Instant) -> bool {
+        if self.toast.is_empty() {
+            return false;
+        }
+        if self.toast_until.is_none_or(|until| now >= until) {
+            self.toast.clear();
+            self.toast_until = None;
+            return true;
+        }
+        false
+    }
+    pub(crate) fn push_recent(&mut self, path: &Path) {
+        self.recent.retain(|p| !same_path(p, path));
+        self.recent.insert(0, path.to_path_buf());
+        self.recent.truncate(10);
+    }
+    pub(crate) fn stored_config(&self) -> persist::StoredConfig {
+        persist::StoredConfig {
+            theme: match self.theme {
+                ThemeMode::System => "system",
+                ThemeMode::Light => "light",
+                ThemeMode::Dark => "dark",
+            }
+            .into(),
+            font: match self.prefs.font {
+                FontKind::Sans => "sans",
+                FontKind::Serif => "serif",
+                FontKind::Mono => "mono",
+            }
+            .into(),
+            font_size: self.prefs.font_size,
+            width: self.prefs.width,
+            tab_width: self.prefs.tab_width,
+            startup_view: mode_tag(self.prefs.startup_view).into(),
+            autosave: self.prefs.autosave,
+            workspace: self.ws_root.as_ref().map(|r| r.path.clone()),
+        }
+    }
+    /// 启动时读取本机配置（偏好 / 主题 / 最近打开 / 工作区）。窗口几何由
+    /// `plugins::window_state` 单独缓存，不混在共享配置里。
+    pub(crate) fn load_persisted(&mut self) {
+        let cfg = persist::load_config();
+        self.theme = match cfg.theme.as_str() {
+            "light" => ThemeMode::Light,
+            "dark" => ThemeMode::Dark,
+            _ => ThemeMode::System,
+        };
+        self.prefs.font = match cfg.font.as_str() {
+            "serif" => FontKind::Serif,
+            "mono" => FontKind::Mono,
+            _ => FontKind::Sans,
+        };
+        self.prefs.font_size = cfg.font_size.clamp(11.0, 24.0);
+        self.prefs.width = cfg.width.clamp(520.0, 1100.0);
+        self.prefs.tab_width = cfg.tab_width.clamp(1, 8);
+        self.prefs.startup_view = match cfg.startup_view.as_str() {
+            "reading" => Mode::Reading,
+            "source" => Mode::Source,
+            _ => Mode::Wysiwyg,
+        };
+        let startup = self.prefs.startup_view;
+        self.set_mode(startup);
+        self.prefs.autosave = cfg.autosave;
+        if let Some(ws) = cfg.workspace {
+            let p = PathBuf::from(&ws);
+            if p.is_dir() {
+                let _ = self.open_workspace_dir(p);
+            }
+        }
+        self.recent = persist::load_recent()
+            .into_iter()
+            .filter(|p| p.is_file())
+            .collect();
+    }
+    /// 外部修改检测：对比磁盘指纹，变了只提示一次、不自动重载。
+    pub(crate) fn check_external(&mut self) -> bool {
+        let mut msgs: Vec<String> = Vec::new();
+        for d in &mut self.docs {
+            let Some(path) = d.path.clone() else {
+                continue;
+            };
+            let fp = support::fingerprint(&path);
+            match (d.fingerprint, fp) {
+                (Some(old), Some(new)) if old != new => {
+                    if !d.external_changed {
+                        d.external_changed = true;
+                        msgs.push(format!("{} 已被外部修改", d.name()));
+                    }
+                }
+                (Some(_), None) => {
+                    if !d.external_changed {
+                        d.external_changed = true;
+                        msgs.push(format!("{} 已被删除或移动", d.name()));
+                    }
+                }
+                (Some(_), Some(_)) => d.external_changed = false,
+                (None, Some(new)) => d.fingerprint = Some(new),
+                _ => {}
+            }
+        }
+        for m in &msgs {
+            log::warn!("外部修改：{m}");
+        }
+        if let Some(m) = msgs.last() {
+            self.toast(m.clone());
+            true
+        } else {
+            false
+        }
+    }
+    /// 5 秒一次的自动保存 + 崩溃备份。自动保存只写已有路径的文件；
+    /// 未命名或写盘失败的脏文档继续留在备份目录里。
+    pub(crate) fn auto_save_and_backup(&mut self) -> bool {
+        let autosave = self.prefs.autosave;
+        let mut errors: Vec<String> = Vec::new();
+        for i in 0..self.docs.len() {
+            if autosave && self.docs[i].dirty() {
+                if let Some(path) = self.docs[i].path.clone() {
+                    let text = self.docs[i].text.clone();
+                    let enc = self.docs[i].encoding;
+                    let crlf = self.docs[i].crlf;
+                    match support::write_text_file(&path, &text, enc, crlf) {
+                        Ok(()) => self.docs[i].mark_saved(),
+                        Err(e) => errors.push(format!("自动保存失败：{e}")),
+                    }
+                }
+            }
+            let doc = &self.docs[i];
+            if doc.dirty() {
+                if let Err(e) = persist::write_backup(
+                    doc.path.as_deref(),
+                    doc.encoding.tag(),
+                    &doc.text,
+                    doc.id,
+                ) {
+                    errors.push(format!("备份失败：{e}"));
+                }
+            } else {
+                persist::remove_backup(doc.path.as_deref(), doc.id);
+            }
+        }
+        if let Some(m) = errors.last() {
+            log::error!("自动保存 / 备份：{m}");
+            self.toast(m.clone());
+            true
+        } else {
+            false
+        }
+    }
+    /// 把崩溃备份还原成脏文档（保留原路径与原编码）。
+    pub(crate) fn apply_recovery(&mut self) {
+        let items = std::mem::take(&mut self.pending_recovery);
+        log::info!("恢复崩溃备份：{} 篇", items.len());
+        for item in items {
+            persist::remove_backup_file(&item.file);
+            let enc = TextEncoding::from_tag(&item.enc);
+            let disk = item
+                .path
+                .as_deref()
+                .and_then(|p| support::read_text_file(p).ok());
+            let (saved, disk_enc, crlf) = match disk {
+                Some(file) => (file.text, file.encoding, file.crlf),
+                None => (String::new(), enc, false),
+            };
+            let id = self.alloc_id();
+            let mut doc = Doc::from_text(id, item.path.clone(), item.text, disk_enc);
+            doc.saved = saved;
+            doc.crlf = crlf;
+            doc.external_changed = false;
+            let pristine = self.docs.len() == 1 && self.docs[0].pristine();
+            if pristine {
+                self.docs[0] = doc;
+                self.active = 0;
+            } else {
+                self.docs.push(doc);
+                self.active = self.docs.len() - 1;
+            }
+        }
+        self.focus_field = FocusField::Doc;
+        self.outline_active = 0;
+        self.scroll_to_caret = true;
+    }
+    pub(crate) fn discard_recovery(&mut self) {
+        let mut count = 0usize;
+        for item in std::mem::take(&mut self.pending_recovery) {
+            persist::remove_backup_file(&item.file);
+            count += 1;
+        }
+        log::info!("丢弃崩溃备份：{count} 篇");
+    }
+    pub(crate) fn find_ranges_on(&self, text: &str) -> Result<Vec<Range<usize>>, ()> {
+        app::find::find_ranges(
+            text,
+            &self.find.text,
+            self.case_sensitive,
+            self.whole_word,
+            self.regex_mode,
+            self.find_scope.as_ref(),
+        )
+    }
+}

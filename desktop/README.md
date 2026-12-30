@@ -23,6 +23,7 @@
 - 偏好设置：正文字体、字号、正文宽度、Tab 宽度、启动视图、自动保存；与主题、最近打开、工作区、窗口尺寸一起持久化到配置目录（`%APPDATA%\mdview` / macOS Application Support / `$XDG_CONFIG_HOME/mdview`）
 - 运行日志：启动时通过 `support::init_logging_default` 初始化滚动日志（程序同级 `logs/`，不可写时回落用户目录；`mdview.log` 与 `error.log` 各按 1 MB × 5 滚动），帮助菜单提供「打开日志目录」；启动 / 自检 / 窗口创建关闭 / 单实例请求 / 文件打开保存导出重载 / 工作区增删改 / 图片插入 / 外部修改 / 崩溃恢复与自动保存错误均落盘
 - 无头渲染：`--snap` 走离屏 wgpu 纹理，不创建窗口也能出 PNG
+- 模块结构：`main.rs` 仅保留入口；`state/` 放桌面状态与文件 / 工作区 / 查找 / 编辑 / 视图动作；`ui/` 放自绘界面（主场景、菜单、查找栏、弹窗、空状态）；`shell/` 放多窗口外壳、事件与键盘；文件读写编码、HTML 导出、工作区模型、查找替换算法分别复用 `crates/support`、`crates/markdown`、`crates/app`
 
 ### 自研所见即所得编辑器（核心）
 
