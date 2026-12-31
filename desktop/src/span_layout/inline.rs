@@ -85,6 +85,7 @@ impl InlineOut {
             src_start: src.start,
             src_end: src.end.max(src.start),
             atom: false,
+            atom_map: None,
         });
         self.segs.push(ISeg {
             range: dstart..dend,
@@ -103,12 +104,14 @@ impl InlineOut {
         let dstart = self.text.len();
         self.text.push('\u{FFFC}');
         let dend = self.text.len();
+        let atom_map = Some(image.anchors.clone());
         self.map.push(MapSeg {
             disp_start: dstart,
             disp_end: dend,
             src_start: span.byte.start,
             src_end: span.byte.end.max(span.byte.start),
             atom: true,
+            atom_map,
         });
         self.segs.push(ISeg {
             range: dstart..dend,
@@ -147,6 +150,7 @@ impl InlineOut {
                 src_start: span.byte.start,
                 src_end: span.byte.end.max(span.byte.start),
                 atom: false,
+                atom_map: None,
             });
         } else {
             let n = text.chars().count();
@@ -161,6 +165,7 @@ impl InlineOut {
                     src_start: span.byte.start + s0,
                     src_end: span.byte.start + s1,
                     atom: false,
+                    atom_map: None,
                 });
             }
             let _ = n;

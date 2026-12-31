@@ -473,6 +473,42 @@ mod tests {
     }
 
     #[test]
+    fn inline_math_caret_uses_rendered_box_positions() {
+        let mut gpu = crate::render::create_headless_gpu();
+        let mut st = State::new();
+        st.window_size = (900.0, 600.0);
+        st.scale = 1.0;
+        st.docs[0] = Doc::from_text(1, None, "$E=mc^2$".into(), TextEncoding::Utf8);
+        st.ensure_layout(&mut gpu.font_system);
+        let lay = st.layout.as_ref().unwrap();
+        let m = lay.maths[0].clone();
+        let text = &st.docs[0].text;
+        assert_eq!(&text[m.src_start..m.src_end], "E=mc^2");
+        let x_at = |src: usize| lay.caret_rect(text, src).expect("应有光标")[0];
+        let after_c = x_at(m.src_start + 4);
+        let after_sup = x_at(m.src_start + 6);
+        assert!(
+            after_c > m.x + m.w * 0.85,
+            "c 后光标应按渲染盒位置靠近上标而不是源码中点: after_c={after_c}, m.x={}, m.w={}",
+            m.x,
+            m.w
+        );
+        assert!(
+            after_sup > after_c && after_sup <= m.x + m.w + 0.5,
+            "上标后光标应到公式右缘: after_sup={after_sup}"
+        );
+        // 点击 c 后的渲染位置，命中源码应回到 c 之后的停靠点附近。
+        let g = st.geom();
+        let click_x = m.x + m.w * ((after_c - m.x) / m.w);
+        let hit = hit_doc(&st, (g.doc_x + click_x, g.doc_top + m.y + m.h * 0.5)).unwrap();
+        assert_eq!(
+            hit,
+            m.src_start + 4,
+            "点击渲染位置应映射回对应的源码字符边界"
+        );
+    }
+
+    #[test]
     fn display_math_is_centered_and_clickable_with_aligned_caret() {
         let mut gpu = crate::render::create_headless_gpu();
         let mut st = State::new();

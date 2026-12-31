@@ -310,7 +310,9 @@ pub(super) fn paint_document(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mu
                                                     crate::doc::atom_src_fraction(&doc.text, m, a);
                                                 let f1 =
                                                     crate::doc::atom_src_fraction(&doc.text, m, b);
-                                                (gph.x + gph.w * f0, gph.w * (f1 - f0))
+                                                let lo = f0.min(f1);
+                                                let hi = f0.max(f1);
+                                                (gph.x + gph.w * lo, gph.w * (hi - lo))
                                             } else {
                                                 (gph.x, gph.w.max(1.0))
                                             };

@@ -1,0 +1,19 @@
+[package]
+name = "ratex-layout"
+version = "0.1.16"
+edition = "2021"
+license = "MIT"
+description = "Patched RaTeX layout engine with source-location boxes for mdview-gpu"
+
+[features]
+default = []
+
+[lib]
+name = "ratex_layout"
+path = "src/lib.rs"
+
+[dependencies]
+ratex-font = "0.1.16"
+ratex-parser = { version = "0.1.16", default-features = false }
+ratex-types = "0.1.16"
+serde_json = "1.0"

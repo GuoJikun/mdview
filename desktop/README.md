@@ -8,7 +8,7 @@
 - GPU：`wgpu`（圆角矩形 SDF 实例化管线 + glyphon 文本管线；Windows 走 DX12 `DxgiFromVisual` DirectComposition 交换链 + `PreMultiplied` alpha，macOS 走 Metal `PostMultiplied` 透明 surface）
 - 原生半透明底材：`window-vibrancy` 挂 Windows 11 Mica / macOS vibrancy（`desktop/src/backdrop.rs`）；底材不可用（Windows 10、Linux、接口失败）时自动回退不透明纯色
 - 文本排版：`cosmic-text` / `glyphon`（字体回退、CJK、断行、字形图集）
-- 数学公式：纯 Rust 引擎 RaTeX（`ratex-parser` / `ratex-layout` / `ratex-render`，内嵌 KaTeX 字体），解析 TeX 后按行内基线 / 块级居中栅格化为透明 PNG 并缓存到配置目录 `images/math-*.png`
+- 数学公式排版与光标：纯 Rust 引擎 RaTeX（`ratex-parser` / `ratex-layout` / `ratex-render`，内嵌 KaTeX 字体），解析 TeX 后按行内基线 / 块级居中栅格化为透明 PNG 并缓存到配置目录 `images/math-*.png`；`vendor/ratex-layout` 本地补丁保留 AST 源码区间并导出布局盒绝对坐标，公式光标与选区按渲染后的布局盒位置映射而非源码均匀插值
 - 剪贴板：`arboard`；系统文件对话框：`rfd`
 - Markdown 解析与状态机：复用工作区内核 `crates/markdown`（`pulldown-cmark` 整篇解析产出 `spans + hidden`）、`crates/app`（`AppState` / `Message`）、`crates/core`（`Document` / `Transaction`）
 

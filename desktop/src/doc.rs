@@ -407,6 +407,8 @@ pub struct MapSeg {
     pub src_end: usize,
     /// 显示上是单个不可拆原子（如 RaTeX 数学公式）：按点击横向比例映射源码
     pub atom: bool,
+    /// 公式原子的源码 byte 边界 → 公式宽度比例光标映射（由 RaTeX 布局盒生成）
+    pub atom_map: Option<Arc<Vec<f32>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -819,6 +821,20 @@ fn atom_bounds(s: &str) -> Vec<(usize, f32)> {
 
 /// 公式源码 byte 在公式图片宽度上的比例（0..1）。
 pub fn atom_src_fraction(text: &str, m: &MapSeg, src: usize) -> f32 {
+    if let Some(map) = &m.atom_map
+        && map.len() == m.src_end.saturating_sub(m.src_start) + 1
+    {
+        let mut off = src.saturating_sub(m.src_start);
+        if let Some(slice) = text.get(m.src_start..m.src_end) {
+            off = off.min(slice.len());
+            while off > 0 && !slice.is_char_boundary(off) {
+                off -= 1;
+            }
+            if let Some(&frac) = map.get(off) {
+                return frac.clamp(0.0, 1.0);
+            }
+        }
+    }
     let Some(slice) = text.get(m.src_start..m.src_end) else {
         let slen = m.src_end.saturating_sub(m.src_start);
         return if slen == 0 {
@@ -842,6 +858,25 @@ pub fn atom_src_fraction(text: &str, m: &MapSeg, src: usize) -> f32 {
 
 /// 公式图片宽度比例 → 最近的公式源码字符边界。
 pub fn atom_src_at_fraction(text: &str, m: &MapSeg, frac: f32) -> usize {
+    if let Some(map) = &m.atom_map
+        && map.len() == m.src_end.saturating_sub(m.src_start) + 1
+    {
+        let target = frac.clamp(0.0, 1.0);
+        let slice = text.get(m.src_start..m.src_end).unwrap_or("");
+        let mut best_off = 0usize;
+        let mut best_d = f32::INFINITY;
+        for (off, &x) in map.iter().enumerate() {
+            if off <= slice.len() && !slice.is_char_boundary(off) {
+                continue;
+            }
+            let d = (x - target).abs();
+            if d + f32::EPSILON < best_d {
+                best_d = d;
+                best_off = off.min(slice.len());
+            }
+        }
+        return m.src_start + best_off;
+    }
     let Some(slice) = text.get(m.src_start..m.src_end) else {
         let slen = m.src_end.saturating_sub(m.src_start);
         return m.src_start + (frac.clamp(0.0, 1.0) * slen as f32).round() as usize;

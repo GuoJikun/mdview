@@ -56,7 +56,7 @@
 | `winit 0.30` | 窗口 / 事件 | 无边框窗口，自绘标题栏、拖动、边缘缩放、最大化；IME 与拖放事件 |
 | `wgpu 30` | GPU 渲染 | 圆角矩形 SDF 实例化管线、文本图集管线、图片纹理管线 |
 | `cosmic-text 0.19` / `glyphon 0.12` | 文本排版与绘制 | 字体回退、CJK、断行、字形图集；按 `spans` 构建 Buffer |
-| `ratex-parser` / `ratex-layout` / `ratex-render 0.1.16` | 数学公式排版与栅格化 | 纯 Rust、无 JS / WebView / DOM；解析 TeX、输出 DisplayList 并内嵌 KaTeX 字体渲染透明 PNG |
+| `ratex-parser` / `ratex-layout` / `ratex-render 0.1.16` | 数学公式排版与栅格化 | 纯 Rust、无 JS / WebView / DOM；解析 TeX、输出 DisplayList 并内嵌 KaTeX 字体渲染透明 PNG；`vendor/ratex-layout` 本地补丁把 AST 源码区间保留到布局盒并导出绝对坐标用于光标映射 |
 | `encoding_rs 0.8` | 编码读写 | 严格 UTF-8（含 BOM）优先，失败退 GB18030，按原编码写回 |
 | `arboard` / `rfd` / `image` / `regex` | 剪贴板 / 文件对话框 / 图片解码 / 查找替换 | 全部纯 Rust 或系统 API |
 
