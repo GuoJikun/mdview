@@ -165,7 +165,7 @@ pub(crate) fn heading_em(level: u8) -> f32 {
 
 pub(crate) fn push_text_item(
     texts: &mut Vec<LaidText>,
-    buffers: &mut Vec<Buffer>,
+    buffers: &mut Vec<Arc<Buffer>>,
     buf: Buffer,
     x: f32,
     y: f32,
@@ -179,7 +179,7 @@ pub(crate) fn push_text_item(
 ) -> usize {
     let height = buffer_height(&buf, fallback_h);
     let idx = buffers.len();
-    buffers.push(buf);
+    buffers.push(Arc::new(buf));
     texts.push(LaidText {
         buf: idx,
         x,

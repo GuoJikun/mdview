@@ -525,7 +525,7 @@ impl Gpu {
                     };
                     let _ = clip_full;
                     TextArea {
-                        buffer: &t.buffer,
+                        buffer: t.buffer.as_ref(),
                         left: t.left * scene.scale,
                         top: t.top * scene.scale,
                         scale: scene.scale,

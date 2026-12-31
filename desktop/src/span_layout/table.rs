@@ -11,7 +11,7 @@ pub(crate) fn render_table(
     block_y: f32,
     width: f32,
     texts: &mut Vec<LaidText>,
-    buffers: &mut Vec<Buffer>,
+    buffers: &mut Vec<Arc<Buffer>>,
 ) -> (f32, BlockDecor) {
     let rows = &grid.rows;
     let ncols = rows.iter().map(|r| r.cells.len()).max().unwrap_or(1).max(1);

@@ -151,3 +151,28 @@ pub(crate) fn ensure_caret_visible(state: &mut State) {
 }
 
 // ---- 交互事件 --------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn scroll_reuses_layout_and_edit_rebuilds() {
+        let mut gpu = crate::render::create_headless_gpu();
+        let mut st = State::new();
+        st.window_size = (900.0, 600.0);
+        st.scale = 1.0;
+        st.docs[0] = Doc::from_text(1, None, "abc\n\n**def**".into(), TextEncoding::Utf8);
+        st.ensure_layout(&mut gpu.font_system);
+        let old = Arc::clone(&st.layout.as_ref().unwrap().buffers[0]);
+        st.scroll_by(24.0);
+        st.ensure_layout(&mut gpu.font_system);
+        let after_scroll = Arc::clone(&st.layout.as_ref().unwrap().buffers[0]);
+        assert!(Arc::ptr_eq(&old, &after_scroll), "滚动不应重建排版");
+        st.docs[0].send(Message::InsertText { text: "x".into() });
+        st.ensure_layout(&mut gpu.font_system);
+        let after_edit = Arc::clone(&st.layout.as_ref().unwrap().buffers[0]);
+        assert!(!Arc::ptr_eq(&old, &after_edit), "编辑后必须重建排版");
+    }
+}

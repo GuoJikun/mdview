@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 use glyphon::{Buffer, Color as GColor};
@@ -31,7 +32,7 @@ impl ShapeInst {
 }
 
 pub struct TextDraw {
-    pub buffer: Buffer,
+    pub buffer: Arc<Buffer>,
     /// 逻辑坐标（点）
     pub left: f32,
     pub top: f32,

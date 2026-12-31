@@ -37,6 +37,7 @@ impl WindowApp {
             is_primary,
             last_title_click: None,
             scene_cache: None,
+            ui_text_cache: Default::default(),
             needs_repaint: true,
             desired_x: None,
             last_watch: now,
@@ -349,12 +350,12 @@ impl WindowApp {
         let rebuilt = if self.needs_repaint || self.scene_cache.is_none() {
             let Some(gpu) = self.gpu.as_mut() else { return };
             let fs = &mut gpu.gpu.font_system;
-            self.state.rebuild_layout(fs);
+            self.state.ensure_layout(fs);
             if self.state.scroll_to_caret {
                 ensure_caret_visible(&mut self.state);
                 self.state.scroll_to_caret = false;
             }
-            let (scene, hits) = paint_scene(&self.state, fs);
+            let (scene, hits) = paint_scene(&self.state, fs, &mut self.ui_text_cache);
             self.state.hits = hits;
             self.scene_cache = Some(scene);
             self.needs_repaint = false;

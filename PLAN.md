@@ -40,6 +40,7 @@
 18. **同步滚动按真实坐标判定**：大纲当前节与侧栏滚动按标题排版后的实际位置计算，不用滚动百分比估算。
 19. **多窗口与单实例**：每个窗口独立持有 `State` / `WindowGpu`，窗口事件按 `WindowId` 分发；`should_exit` 只代表本窗口关闭，根事件循环移除窗口，最后一个窗口关闭才退出；单实例用配置目录下的进程文件锁 `instance.lock` + 请求目录 `instance-requests/`，后启动进程把按自身 cwd 转成绝对路径的参数写进请求文件后退出，主实例轮询取走（带路径新开窗口、无路径聚焦活动窗口）；共享偏好由各窗口按字段合并写 `config.txt`，主窗口位置 / 大小 / 最大化由 `plugins/window_state.rs` 单独缓存到 `window-state.txt`，避免多窗口互相覆盖。
 20. **原生底材与透明画布**：Windows 透明窗口必须用 DX12 `DxgiFromVisual` DirectComposition 交换链 + `PreMultiplied` alpha + `with_no_redirection_bitmap(true)`（默认 HWND 交换链只支持 Opaque，GDI 重定向表面会盖住 Mica）；macOS 用透明窗口 + Metal `PostMultiplied` surface。只有底材真的生效（`State::native_backdrop`）才把清屏色设为透明并玻璃化标题栏，底材不可用时必须回退不透明纯色，不能露出未着色的空白窗口。
+21. **滚动只重画场景**：排版结果按 `LayoutKey`（文档 id/revision、模式、明暗、字体字号、宽度、路径）缓存，`ensure_layout` 只在输入变化时重建；滚动、选区、悬停只走 `paint_scene`。文档 TextDraw 共享 `Arc<Buffer>`，界面文案字形走 `UiTextCache`，不要把整篇重建排版或深拷贝 Buffer 塞进每帧重绘。
 
 ---
 
@@ -184,6 +185,7 @@ byte   0  2  5  8  10
 - 输入、IME、回车 / Shift+Enter、Tab、Backspace/Delete、撤销 / 重做、复制剪切走内核 `Message`；
 - 块类型感知回车（列表续号 / 引用延续 / 表格加行 / 空项退出）、整对摘标记与容器收起、段末 Delete 接段、行级缩进与列表层级、表格内 Tab 跨格、行内格式、插入图片 / 链接 / 块级元素、表格增删行列与排序；
 - 源码视图独立光标与行级缩进，写回走 `Edit` / `ReplaceSource`，与所见即所得共用撤销栈；
+- 滚动 / 选区 / 悬停只重画场景，不重建排版：排版按 `LayoutKey` 缓存，`ensure_layout` 只在文档、模式、主题、字体、宽度变化时重建；文档 Buffer 用 `Arc` 共享，界面文案字形进 `UiTextCache`，大幅降低滚动开销；
 - 查找 / 替换（大小写、全词、正则、保留大小写、仅选区、`$1` 捕获组、命中高亮与滚动定位）。
 
 ### 文件、数据安全与工作区

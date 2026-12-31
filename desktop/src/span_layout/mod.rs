@@ -5,6 +5,7 @@
 
 use std::ops::Range;
 use std::path::Path;
+use std::sync::Arc;
 
 use glyphon::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Style, Weight, Wrap};
 use markdown::{
@@ -57,7 +58,7 @@ pub fn build_layout(
     let pal = cfg.palette;
     let width = cfg.content_width.max(120.0);
     let mut texts: Vec<LaidText> = Vec::new();
-    let mut buffers: Vec<Buffer> = Vec::new();
+    let mut buffers: Vec<Arc<Buffer>> = Vec::new();
     let mut laid_blocks: Vec<LaidBlock> = Vec::new();
     let mut outline: Vec<Heading> = Vec::new();
     let mut placed_images: Vec<PlacedImage> = Vec::new();

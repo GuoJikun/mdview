@@ -594,7 +594,8 @@ pub(crate) fn run_selftest() -> Result<(), String> {
         if (placed.w - 8.0).abs() > 0.01 || (placed.h - 4.0).abs() > 0.01 {
             return Err(format!("image size {}x{}", placed.w, placed.h).into());
         }
-        let (scene, _hits) = paint_scene(&s_img, &mut gpu.font_system);
+        let mut ui_cache = crate::ui::UiTextCache::default();
+        let (scene, _hits) = paint_scene(&s_img, &mut gpu.font_system, &mut ui_cache);
         if scene.layers[LAYER_BASE].images.len() != 1 {
             return Err("scene image missing".into());
         }
@@ -840,12 +841,13 @@ pub(crate) fn run_selftest() -> Result<(), String> {
         st.window_size = (900.0, 600.0);
         st.scale = 1.0;
         st.native_backdrop = false;
-        let (solid, _) = paint_scene(&st, &mut gpu.font_system);
+        let mut ui_cache = crate::ui::UiTextCache::default();
+        let (solid, _) = paint_scene(&st, &mut gpu.font_system, &mut ui_cache);
         if (solid.clear[3] - 1.0).abs() > 0.001 {
             return Err(format!("solid clear should be opaque: {:?}", solid.clear).into());
         }
         st.native_backdrop = true;
-        let (glass, _) = paint_scene(&st, &mut gpu.font_system);
+        let (glass, _) = paint_scene(&st, &mut gpu.font_system, &mut ui_cache);
         if glass.clear[3].abs() > 0.001 {
             return Err(format!("backdrop clear should be transparent: {:?}", glass.clear).into());
         }
@@ -867,7 +869,7 @@ pub(crate) fn run_selftest() -> Result<(), String> {
         }
         // 标题栏按钮悬停：关闭按钮画系统红底，最小化 / 最大化画主题弱高亮。
         st.hover_title = Some(TitleButton::Close);
-        let (hover_scene, _) = paint_scene(&st, &mut gpu.font_system);
+        let (hover_scene, _) = paint_scene(&st, &mut gpu.font_system, &mut ui_cache);
         let red = crate::theme::hex(0xc42b1c);
         let has_close_hover = hover_scene.layers[LAYER_BASE].shapes.iter().any(|shape| {
             (shape.color[0] - red.r).abs() < 0.001
@@ -879,7 +881,7 @@ pub(crate) fn run_selftest() -> Result<(), String> {
             return Err("titlebar close hover background missing".into());
         }
         st.hover_title = Some(TitleButton::Min);
-        let (min_scene, _) = paint_scene(&st, &mut gpu.font_system);
+        let (min_scene, _) = paint_scene(&st, &mut gpu.font_system, &mut ui_cache);
         let hover_alpha = crate::theme::Palette::new(false).hover.a;
         let has_min_hover = min_scene.layers[LAYER_BASE].shapes.iter().any(|shape| {
             (shape.color[3] - hover_alpha).abs() < 0.001

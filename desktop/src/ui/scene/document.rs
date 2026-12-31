@@ -321,7 +321,7 @@ pub(super) fn paint_document(p: &mut Painter<'_>, s: &State, g: &Geom, _hits: &m
                         p.scene.text(
                             LAYER_BASE,
                             TextDraw {
-                                buffer: buf.clone(),
+                                buffer: Arc::clone(buf),
                                 left: sx,
                                 top: sy,
                                 clip: Some(doc_clip),

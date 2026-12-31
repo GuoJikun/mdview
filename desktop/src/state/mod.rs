@@ -25,6 +25,21 @@ mod find;
 pub(crate) mod view;
 mod workspace_ops;
 
+/// 影响排版结果的输入快照；只做滚动、选区、悬停等重绘时键不变，复用已有排版。
+#[derive(Clone, PartialEq)]
+struct LayoutKey {
+    doc_id: u64,
+    revision: u64,
+    source_active: bool,
+    mode: Mode,
+    dark: bool,
+    font: FontKind,
+    font_size: u32,
+    width: u32,
+    content_width: u32,
+    path: Option<PathBuf>,
+}
+
 pub(crate) struct State {
     pub(crate) docs: Vec<Doc>,
     pub(crate) active: usize,
@@ -71,6 +86,7 @@ pub(crate) struct State {
     pub(crate) event_window: Option<WindowId>,
     pub(crate) outline_active: usize,
     pub(crate) layout: Option<DocLayout>,
+    layout_key: Option<LayoutKey>,
     pub(crate) preedit: String,
     pub(crate) ime_enabled: bool,
     pub(crate) mouse_selecting: bool,
@@ -129,6 +145,7 @@ impl State {
             event_window: None,
             outline_active: 0,
             layout: None,
+            layout_key: None,
             preedit: String::new(),
             ime_enabled: false,
             mouse_selecting: false,
@@ -184,7 +201,32 @@ impl State {
     pub(crate) fn geom(&self) -> Geom {
         geom(self, self.window_size.0, self.window_size.1)
     }
+    fn layout_key(&self) -> LayoutKey {
+        let g = self.geom();
+        let doc = self.doc();
+        LayoutKey {
+            doc_id: doc.id,
+            revision: doc.revision,
+            source_active: doc.source_active,
+            mode: self.mode,
+            dark: self.effective_dark(),
+            font: self.prefs.font,
+            font_size: self.prefs.font_size.to_bits(),
+            width: self.prefs.width.to_bits(),
+            content_width: g.content_w.to_bits(),
+            path: doc.path.clone(),
+        }
+    }
+    /// 只有排版输入变化时才重新解析排版；滚动 / 选区 / 悬停只重画场景。
+    pub(crate) fn ensure_layout(&mut self, fs: &mut FontSystem) {
+        let key = self.layout_key();
+        if self.layout.is_some() && self.layout_key.as_ref() == Some(&key) {
+            return;
+        }
+        self.rebuild_layout(fs);
+    }
     pub(crate) fn rebuild_layout(&mut self, fs: &mut FontSystem) {
+        let key = self.layout_key();
         let g = self.geom();
         let pal = Palette::new(self.effective_dark());
         let reading = self.mode == Mode::Reading;
@@ -211,6 +253,7 @@ impl State {
             span_layout::build_layout(&doc.text, &doc.app.parsed, fs, &cfg)
         };
         self.layout = Some(layout);
+        self.layout_key = Some(key);
     }
     /// Toast 提示：显示 3 秒后自动收起。
     pub(crate) fn toast(&mut self, s: impl Into<String>) {

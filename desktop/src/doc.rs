@@ -10,6 +10,7 @@ use glyphon::Buffer;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::theme::Rgba;
 
@@ -562,7 +563,7 @@ pub struct PlacedImage {
 pub struct DocLayout {
     pub texts: Vec<LaidText>,
     pub blocks: Vec<LaidBlock>,
-    pub buffers: Vec<Buffer>,
+    pub buffers: Vec<Arc<Buffer>>,
     pub total_height: f32,
     pub outline: Vec<Heading>,
     pub images: Vec<PlacedImage>,

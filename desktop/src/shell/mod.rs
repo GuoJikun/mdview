@@ -45,6 +45,7 @@ struct WindowApp {
     pub(crate) is_primary: bool,
     pub(crate) last_title_click: Option<Instant>,
     pub(crate) scene_cache: Option<Scene>,
+    pub(crate) ui_text_cache: crate::ui::UiTextCache,
     pub(crate) needs_repaint: bool,
     pub(crate) desired_x: Option<f32>,
     pub(crate) last_watch: Instant,

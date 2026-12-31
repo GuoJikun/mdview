@@ -42,7 +42,8 @@ pub(crate) fn run_snapshot(
             state.doc_mut().scroll_y = (y - 80.0).max(0.0);
         }
     }
-    let (scene, hits) = paint_scene(&state, &mut gpu.font_system);
+    let mut ui_cache = crate::ui::UiTextCache::default();
+    let (scene, hits) = paint_scene(&state, &mut gpu.font_system, &mut ui_cache);
     state.hits = hits;
     let pixels = render_offscreen(&mut gpu, &scene);
     let w = (size.0 * scale).round().max(1.0) as u32;

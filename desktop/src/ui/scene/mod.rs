@@ -12,7 +12,11 @@ use geometry::*;
 use overlays::paint_overlays;
 use sidebar::paint_sidebar;
 
-pub(crate) fn paint_scene(s: &State, fs: &mut FontSystem) -> (Scene, UiHits) {
+pub(crate) fn paint_scene(
+    s: &State,
+    fs: &mut FontSystem,
+    cache: &mut UiTextCache,
+) -> (Scene, UiHits) {
     let dark = s.effective_dark();
     let mut pal = Palette::new(dark);
     let g = s.geom();
@@ -26,7 +30,7 @@ pub(crate) fn paint_scene(s: &State, fs: &mut FontSystem) -> (Scene, UiHits) {
     } else {
         pal.bg.to_array()
     };
-    let mut p = Painter::new(Scene::new(g.w, g.h, s.scale, clear), fs, pal);
+    let mut p = Painter::new(Scene::new(g.w, g.h, s.scale, clear), fs, pal, cache);
 
     paint_titlebar(&mut p, s, &g, &mut hits);
     paint_tabs(&mut p, s, &g, &mut hits);

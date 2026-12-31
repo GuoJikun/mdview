@@ -2,6 +2,9 @@ use crate::render::{LAYER_BASE, LAYER_MODAL, LAYER_POPUP, Scene, TextDraw};
 use crate::theme::{Palette, Rgba, gc, hex, hexa, white};
 use glyphon::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Weight, Wrap};
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use crate::doc::{self, FontKind, map_disp_range_to_src};
 use crate::edit;
 use crate::geometry::*;
@@ -87,15 +90,81 @@ pub(crate) struct UiHits {
     pub(crate) table_buttons: Vec<(String, Rect)>,
 }
 
+fn ui_family_tag(family: Family<'static>) -> u8 {
+    match family {
+        Family::SansSerif => 0,
+        Family::Serif => 1,
+        Family::Monospace => 2,
+        Family::Cursive => 3,
+        Family::Fantasy => 4,
+        Family::Name(_) => 5,
+    }
+}
+
+/// 界面文案的字形缓存：滚动 / 悬停只重画场景，不重复排版标题栏、侧栏、状态栏的静态文本。
+#[derive(Default)]
+pub(crate) struct UiTextCache {
+    widths: HashMap<(String, u32, u16, u8), f32>,
+    buffers: HashMap<(String, u32, u16, u8, [u32; 4]), Arc<Buffer>>,
+}
+
+impl UiTextCache {
+    fn width_key(
+        text: &str,
+        size: f32,
+        weight: Weight,
+        family: Family<'static>,
+    ) -> (String, u32, u16, u8) {
+        (
+            text.to_owned(),
+            size.to_bits(),
+            weight.0,
+            ui_family_tag(family),
+        )
+    }
+
+    fn buffer_key(
+        text: &str,
+        size: f32,
+        weight: Weight,
+        family: Family<'static>,
+        color: Rgba,
+    ) -> (String, u32, u16, u8, [u32; 4]) {
+        (
+            text.to_owned(),
+            size.to_bits(),
+            weight.0,
+            ui_family_tag(family),
+            [
+                color.r.to_bits(),
+                color.g.to_bits(),
+                color.b.to_bits(),
+                color.a.to_bits(),
+            ],
+        )
+    }
+}
+
 pub(crate) struct Painter<'a> {
     pub(crate) scene: Scene,
     pub(crate) fs: &'a mut FontSystem,
     pub(crate) pal: Palette,
+    pub(crate) cache: &'a mut UiTextCache,
 }
 
 impl<'a> Painter<'a> {
-    pub(crate) fn new(scene: Scene, fs: &'a mut FontSystem, pal: Palette) -> Self {
-        Self { scene, fs, pal }
+    pub(crate) fn new(
+        scene: Scene,
+        fs: &'a mut FontSystem,
+        pal: Palette,
+        cache: &'a mut UiTextCache,
+    ) -> Self {
+        Self {
+            scene,
+            fs,
+            pal,
+            cache,
+        }
     }
 
     pub(crate) fn rect(&mut self, layer: usize, x: f32, y: f32, w: f32, h: f32, c: Rgba) {
@@ -182,11 +251,22 @@ impl<'a> Painter<'a> {
         if text.is_empty() {
             return 0.0;
         }
-        let (metrics, attrs) = self.ui_font(size, weight, family);
-        let mut buf = Buffer::new(self.fs, metrics);
-        buf.set_wrap(Wrap::None);
-        buf.set_text(text, &attrs.color(gc(color)), Shaping::Advanced, None);
-        buf.shape_until_scroll(self.fs, false);
+        let key = UiTextCache::buffer_key(text, size, weight, family, color);
+        let buf = if let Some(cached) = self.cache.buffers.get(&key) {
+            Arc::clone(cached)
+        } else {
+            let (metrics, attrs) = self.ui_font(size, weight, family);
+            let mut buf = Buffer::new(self.fs, metrics);
+            buf.set_wrap(Wrap::None);
+            buf.set_text(text, &attrs.color(gc(color)), Shaping::Advanced, None);
+            buf.shape_until_scroll(self.fs, false);
+            let arc = Arc::new(buf);
+            if self.cache.buffers.len() >= 2048 {
+                self.cache.buffers.clear();
+            }
+            self.cache.buffers.insert(key, Arc::clone(&arc));
+            arc
+        };
         let mut width = 0.0f32;
         for run in buf.layout_runs() {
             width = width.max(run.line_w);
@@ -238,6 +318,10 @@ impl<'a> Painter<'a> {
         if text.is_empty() {
             return 0.0;
         }
+        let key = UiTextCache::width_key(text, size, weight, family);
+        if let Some(width) = self.cache.widths.get(&key) {
+            return *width;
+        }
         let (metrics, attrs) = self.ui_font(size, weight, family);
         let mut buf = Buffer::new(self.fs, metrics);
         buf.set_wrap(Wrap::None);
@@ -247,6 +331,10 @@ impl<'a> Painter<'a> {
         for run in buf.layout_runs() {
             width = width.max(run.line_w);
         }
+        if self.cache.widths.len() >= 4096 {
+            self.cache.widths.clear();
+        }
+        self.cache.widths.insert(key, width);
         width
     }
 
