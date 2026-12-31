@@ -7,7 +7,7 @@
 - 窗口 / 事件：`winit`（无边框窗口，自绘标题栏，自己处理拖动、边缘缩放、最大化；Windows 启用 `with_undecorated_shadow(true)`、`with_no_redirection_bitmap(true)` 与透明窗口，macOS 启用 `with_has_shadow(true)` 与透明窗口获得系统窗口阴影与底材通道）
 - GPU：`wgpu`（圆角矩形 SDF 实例化管线 + glyphon 文本管线；Windows 走 DX12 `DxgiFromVisual` DirectComposition 交换链 + `PreMultiplied` alpha，macOS 走 Metal `PostMultiplied` 透明 surface）
 - 原生半透明底材：`window-vibrancy` 挂 Windows 11 Mica / macOS vibrancy（`desktop/src/backdrop.rs`）；底材不可用（Windows 10、Linux、接口失败）时自动回退不透明纯色
-- 文本排版：`cosmic-text` / `glyphon`（字体回退、CJK、断行、字形图集）
+- 文本排版：`cosmic-text` / `glyphon`（字体回退、CJK、断行、字形图集；启动时按平台已安装字体显式绑定 SansSerif / Monospace / Serif，Windows 优先 Microsoft YaHei UI / Cascadia Code / SimSun，避免逐字形回退混用不同字体导致错位）
 - 数学公式排版与编辑：纯 Rust 引擎 RaTeX（`ratex-parser` / `ratex-layout` / `ratex-render`，内嵌 KaTeX 字体），解析 TeX 后按行内基线 / 块级居中栅格化为透明 PNG 并缓存到配置目录 `images/math-*.png`；未聚焦显示渲染结果，光标进入公式后切换为 Typora 式源码编辑，光标与选区按源码字符精确定位
 - 剪贴板：`arboard`；系统文件对话框：`rfd`
 - Markdown 解析与状态机：复用工作区内核 `crates/markdown`（`pulldown-cmark` 整篇解析产出 `spans + hidden`）、`crates/app`（`AppState` / `Message`）、`crates/core`（`Document` / `Transaction`）

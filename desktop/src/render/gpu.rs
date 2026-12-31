@@ -528,7 +528,7 @@ impl Gpu {
         });
         let image_caps = [4096u64; LAYER_COUNT];
 
-        let font_system = FontSystem::new();
+        let font_system = crate::platform::new_font_system();
         let swash_cache = SwashCache::new();
         let cache = Cache::new(&device);
         let viewport = Viewport::new(&device, &cache);
