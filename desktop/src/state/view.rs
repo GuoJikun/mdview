@@ -1,5 +1,5 @@
 use super::*;
-use crate::doc::{hit_buffer_disp, map_disp_to_src};
+use crate::doc::hit_buffer_src;
 use support::text::{clamp_char_boundary, next_char_boundary, prev_char_boundary};
 
 impl State {
@@ -130,8 +130,7 @@ pub(crate) fn hit_doc(state: &State, p: (f32, f32)) -> Option<usize> {
     let buf = lay.buffers.get(t.buf)?;
     let local_x = p.0 - (g.doc_x + t.x);
     let local_y = p.1 - (origin_y + t.y);
-    let disp = hit_buffer_disp(buf, t, local_x, local_y);
-    let src = map_disp_to_src(&t.map, disp).unwrap_or(block.start);
+    let src = hit_buffer_src(&t.map, buf, t, local_x, local_y).unwrap_or(block.start);
     Some(clamp_char_boundary(&doc.text, src.min(doc.text.len())))
 }
 
@@ -420,6 +419,56 @@ mod tests {
         assert!(
             shown.contains("\\frac{a}{"),
             "回退展示应保留源码: {shown:?}"
+        );
+    }
+
+    #[test]
+    fn math_click_and_caret_support_positions_inside_formula() {
+        let mut gpu = crate::render::create_headless_gpu();
+        let mut st = State::new();
+        st.window_size = (900.0, 600.0);
+        st.scale = 1.0;
+        st.docs[0] = Doc::from_text(1, None, "前 $a+b+c$ 后".into(), TextEncoding::Utf8);
+        st.ensure_layout(&mut gpu.font_system);
+        let g = st.geom();
+        let lay = st.layout.as_ref().unwrap();
+        let m = lay.maths[0].clone();
+        assert_eq!(&st.docs[0].text[m.src_start..m.src_end], "a+b+c");
+        let hit_at = |frac: f32| {
+            let p = (g.doc_x + m.x + m.w * frac, g.doc_top + m.y + m.h * 0.5);
+            hit_doc(&st, p).expect("应在公式内命中")
+        };
+        let h0 = hit_at(0.15);
+        let hmid = hit_at(0.5);
+        let h1 = hit_at(0.85);
+        assert!(
+            h0 > m.src_start && h0 < hmid,
+            "左侧点击应落在公式内部: {h0}"
+        );
+        assert!(
+            hmid > m.src_start && hmid < m.src_end,
+            "公式中间点击应落在源码中间而不是边界: {hmid}"
+        );
+        assert!(h1 > hmid && h1 < m.src_end, "右侧点击应更靠后: {h1}");
+        assert!(st.docs[0].text.is_char_boundary(hmid));
+
+        let text = &st.docs[0].text;
+        let mut xs = Vec::new();
+        for b in m.src_start..=m.src_end {
+            if text.is_char_boundary(b) {
+                let cr = lay.caret_rect(b).expect("公式内源码位置应有光标");
+                xs.push(cr[0]);
+            }
+        }
+        assert_eq!(xs.len(), 6, "5 个字符应有 6 个独立光标位置");
+        for w in xs.windows(2) {
+            assert!(w[1] > w[0] + 0.5, "公式内光标应逐字符前进: {xs:?}");
+        }
+        assert!(
+            (xs[0] - m.x).abs() < 2.0 && (xs[5] - (m.x + m.w)).abs() < 2.0,
+            "公式首尾光标应对齐公式图片边界: xs={xs:?}, m=({}, {})",
+            m.x,
+            m.x + m.w
         );
     }
 }

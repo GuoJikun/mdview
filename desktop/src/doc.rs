@@ -405,6 +405,8 @@ pub struct MapSeg {
     pub disp_end: usize,
     pub src_start: usize,
     pub src_end: usize,
+    /// 显示上是单个不可拆原子（如 RaTeX 数学公式）：按点击横向比例映射源码
+    pub atom: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -633,8 +635,8 @@ impl DocLayout {
                 if best.as_ref().is_some_and(|(d, _)| *d <= dist) {
                     continue;
                 }
-                if let Some(disp) = map_src_to_disp(&t.map, src) {
-                    if let Some(rect) = caret_in_buffer(buf, t, disp) {
+                if let Some((disp, atom_frac)) = map_src_to_anchor(&t.map, src) {
+                    if let Some(rect) = caret_in_buffer_anchor(buf, t, disp, atom_frac) {
                         best = Some((dist, rect));
                     }
                 }
@@ -680,6 +682,12 @@ impl DocLayout {
 
 /// 源码 byte → 显示 byte（反向映射；落在隐藏标记/间隙里时吸附到相邻片段边界）。
 pub fn map_src_to_disp(map: &[MapSeg], src: usize) -> Option<usize> {
+    map_src_to_anchor(map, src).map(|(disp, _)| disp)
+}
+
+/// 源码 byte → 显示锚点：普通片段返回显示 byte；公式原子返回占位 glyph 起点与
+/// 源码内比例，使光标能落在公式中间任意字符位置。
+pub fn map_src_to_anchor(map: &[MapSeg], src: usize) -> Option<(usize, Option<f32>)> {
     if map.is_empty() {
         return None;
     }
@@ -687,31 +695,41 @@ pub fn map_src_to_disp(map: &[MapSeg], src: usize) -> Option<usize> {
         if src >= m.src_start && src <= m.src_end {
             let slen = m.src_end - m.src_start;
             let dlen = m.disp_end - m.disp_start;
+            if m.atom {
+                let frac = if slen == 0 {
+                    0.0
+                } else {
+                    ((src - m.src_start) as f32 / slen as f32).clamp(0.0, 1.0)
+                };
+                return Some((m.disp_start, Some(frac)));
+            }
             if slen == 0 {
-                return Some(m.disp_start);
+                return Some((m.disp_start, None));
             }
             let off = src - m.src_start;
             if off == 0 {
-                return Some(m.disp_start);
+                return Some((m.disp_start, None));
             }
             if off >= slen {
-                return Some(m.disp_end);
+                return Some((m.disp_end, None));
             }
             if slen == dlen {
-                return Some(m.disp_start + off);
+                return Some((m.disp_start + off, None));
             }
             let frac = off as f32 / slen as f32;
-            return Some(m.disp_start + ((dlen as f32) * frac).floor() as usize);
+            return Some((m.disp_start + ((dlen as f32) * frac).floor() as usize, None));
         }
     }
     let mut prev_end: Option<usize> = None;
     for m in map {
         if src < m.src_start {
-            return Some(prev_end.unwrap_or(m.disp_start));
+            return Some((prev_end.unwrap_or(m.disp_start), None));
         }
         prev_end = Some(m.disp_end);
     }
-    prev_end.or_else(|| map.last().map(|m| m.disp_end))
+    prev_end
+        .map(|d| (d, None))
+        .or_else(|| map.last().map(|m| (m.disp_end, None)))
 }
 
 /// cosmic-text 的一个 LayoutRun 是一条**视觉行**（软换行后的那一段），
@@ -726,6 +744,17 @@ pub fn run_line_range(t: &LaidText, run: &glyphon::LayoutRun<'_>) -> (usize, usi
 
 /// 在某个 LaidText 里根据显示 byte 偏移算光标矩形（相对内容坐标）
 pub fn caret_in_buffer(buf: &Buffer, t: &LaidText, disp: usize) -> Option<[f32; 4]> {
+    caret_in_buffer_anchor(buf, t, disp, None)
+}
+
+/// 带公式原子内部比例的 caret 计算：`atom_frac` 为 `Some(f)` 时按占位 glyph
+/// 宽度的 f 倍定位，保证公式中间每个源码字符都有独立光标位置。
+pub fn caret_in_buffer_anchor(
+    buf: &Buffer,
+    t: &LaidText,
+    disp: usize,
+    atom_frac: Option<f32>,
+) -> Option<[f32; 4]> {
     let mut runs = buf.layout_runs().peekable();
     if runs.peek().is_none() {
         return Some([t.x, t.y, 2.0, t.line_height]);
@@ -742,6 +771,13 @@ pub fn caret_in_buffer(buf: &Buffer, t: &LaidText, disp: usize) -> Option<[f32; 
             for g in run.glyphs {
                 let gs = base + g.start;
                 let ge = base + g.end;
+                if let Some(frac) = atom_frac
+                    && disp >= gs
+                    && disp < ge
+                {
+                    x = t.x + g.x + g.w * frac.clamp(0.0, 1.0);
+                    break;
+                }
                 if disp >= ge {
                     x = t.x + g.x + g.w;
                 } else if disp > gs {
@@ -762,8 +798,17 @@ pub fn caret_in_buffer(buf: &Buffer, t: &LaidText, disp: usize) -> Option<[f32; 
     last.or_else(|| Some([t.x, t.y, 2.0, t.line_height]))
 }
 
-/// 命中测试：local_x / local_y 相对于该文字块左上角；返回显示文本 byte 偏移
-pub fn hit_buffer_disp(buf: &Buffer, t: &LaidText, local_x: f32, local_y: f32) -> usize {
+/// 命中测试：local_x / local_y 相对于该文字块左上角；返回源码 byte 偏移。
+///
+/// 普通字形按中点吸附到字符边界；公式占位 glyph 按横向比例插值到公式源码内部，
+/// 因此点击公式中间可把光标放到对应源码字符之间。
+pub fn hit_buffer_src(
+    map: &[MapSeg],
+    buf: &Buffer,
+    t: &LaidText,
+    local_x: f32,
+    local_y: f32,
+) -> Option<usize> {
     let mut last_disp = 0usize;
     for run in buf.layout_runs() {
         let base = t.line_starts.get(run.line_i).copied().unwrap_or(0);
@@ -778,19 +823,32 @@ pub fn hit_buffer_disp(buf: &Buffer, t: &LaidText, local_x: f32, local_y: f32) -
                 let x0 = g.x;
                 let x1 = x0 + g.w;
                 if local_x < x0 {
-                    return gs;
+                    return map_disp_to_src(map, gs);
                 }
                 if local_x <= x1 {
-                    if g.w > 0.0 && local_x > x0 + g.w * 0.5 {
-                        return ge;
+                    if let Some(m) = map
+                        .iter()
+                        .find(|m| m.atom && m.disp_start <= gs && ge <= m.disp_end)
+                    {
+                        let frac = if g.w > 0.0 {
+                            ((local_x - x0) / g.w).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        let slen = m.src_end.saturating_sub(m.src_start);
+                        let add = (frac * slen as f32).round() as usize;
+                        return Some(m.src_start + add.min(slen));
                     }
-                    return gs;
+                    if g.w > 0.0 && local_x > x0 + g.w * 0.5 {
+                        return map_disp_to_src(map, ge);
+                    }
+                    return map_disp_to_src(map, gs);
                 }
             }
-            return last_end;
+            return map_disp_to_src(map, last_end);
         }
     }
-    last_disp
+    map_disp_to_src(map, last_disp)
 }
 
 /// 光标位置若是「独立成段的图片」（`![alt](src)` 单独成段），返回该段内容的源码区间。

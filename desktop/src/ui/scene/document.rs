@@ -278,25 +278,58 @@ pub(super) fn paint_document(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mu
                                         if se <= ss {
                                             continue;
                                         }
-                                        let mut color: Option<Rgba> = None;
-                                        if !sel.is_empty() && ss < sel.end && se > sel.start {
-                                            color = Some(p.pal.sel);
-                                        }
-                                        for (fi, fr) in find_ranges.iter().enumerate() {
-                                            if ss < fr.end && se > fr.start {
-                                                color = Some(if fi == cursor_idx {
-                                                    p.pal.find_current
-                                                } else {
-                                                    p.pal.find_hit
-                                                });
-                                                break;
+                                        let atom = t.map.iter().find(|m| {
+                                            m.atom && m.disp_start <= ds && de <= m.disp_end
+                                        });
+                                        let mut highlights: Vec<(usize, usize, Rgba)> = Vec::new();
+                                        if !sel.is_empty() {
+                                            let a = ss.max(sel.start);
+                                            let b = se.min(sel.end);
+                                            if b > a {
+                                                highlights.push((a, b, p.pal.sel));
                                             }
                                         }
-                                        if let Some(c) = color {
+                                        for (fi, fr) in find_ranges.iter().enumerate() {
+                                            let a = ss.max(fr.start);
+                                            let b = se.min(fr.end);
+                                            if b > a {
+                                                highlights.push((
+                                                    a,
+                                                    b,
+                                                    if fi == cursor_idx {
+                                                        p.pal.find_current
+                                                    } else {
+                                                        p.pal.find_hit
+                                                    },
+                                                ));
+                                            }
+                                        }
+                                        for (a, b, c) in highlights {
+                                            let (rx, rw) = if let Some(m) = atom {
+                                                let slen = m.src_end.saturating_sub(m.src_start);
+                                                if slen == 0 {
+                                                    (gph.x, gph.w.max(1.0))
+                                                } else {
+                                                    let f0 = ((a.saturating_sub(m.src_start))
+                                                        as f32
+                                                        / slen as f32)
+                                                        .clamp(0.0, 1.0);
+                                                    let f1 = ((b.saturating_sub(m.src_start))
+                                                        as f32
+                                                        / slen as f32)
+                                                        .clamp(0.0, 1.0);
+                                                    (gph.x + gph.w * f0, gph.w * (f1 - f0))
+                                                }
+                                            } else {
+                                                (gph.x, gph.w.max(1.0))
+                                            };
+                                            if rw <= 0.0 {
+                                                continue;
+                                            }
                                             let rect = [
-                                                base_x + gph.x,
+                                                base_x + rx,
                                                 gy,
-                                                gph.w.max(1.0),
+                                                rw.max(1.0),
                                                 run.line_height.max(4.0),
                                             ];
                                             push_clipped_rrect(

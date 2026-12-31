@@ -82,6 +82,7 @@ impl InlineOut {
             disp_end: dend,
             src_start: src.start,
             src_end: src.end.max(src.start),
+            atom: false,
         });
         self.segs.push(ISeg {
             range: dstart..dend,
@@ -105,6 +106,7 @@ impl InlineOut {
             disp_end: dend,
             src_start: span.byte.start,
             src_end: span.byte.end.max(span.byte.start),
+            atom: true,
         });
         self.segs.push(ISeg {
             range: dstart..dend,
@@ -140,6 +142,7 @@ impl InlineOut {
                 disp_end: dend,
                 src_start: span.byte.start,
                 src_end: span.byte.end.max(span.byte.start),
+                atom: false,
             });
         } else {
             let n = text.chars().count();
@@ -153,6 +156,7 @@ impl InlineOut {
                     disp_end: de,
                     src_start: span.byte.start + s0,
                     src_end: span.byte.start + s1,
+                    atom: false,
                 });
             }
             let _ = n;
