@@ -76,7 +76,7 @@ crates/
   markdown/  解析与投影：split / project / block / sourcemap / layout / preview / export / highlight
   support/   运行期基础设施：logging（滚动落盘）/ error（AppError）/ text（编码）/ fs（原子写与文本读写）
   app/       状态机：AppState / Message / update / Effect + ports trait / find（查找替换）/ workspace（工作区模型与搜索）
-  ui/        通用自绘组件：几何 Rect·Insets / 主题色板 / Canvas trait / Div·Button·Input·Checkbox·Select·Range·Kbd·Chip 元素 / Row·Column·Header·Nav·Dialog 布局 / Flexbox 子集
+  ui/        通用自绘组件：几何 Rect·Insets / 主题色板 / Canvas trait / Div·Button·Input·Checkbox·Select·Range·Kbd·Chip 元素 / Row·Column·Header·Nav·Dialog 布局 / Flexbox 子集（使用方法见 crates/ui/README.md）
   cli/       无头入口（二进制名 mdview），验证内核链路
 desktop/     自绘桌面端（crate mdview-gpu）：窗口、GPU 渲染、排版、交互、桌面状态与界面
 ```
