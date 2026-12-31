@@ -72,6 +72,9 @@ pub(crate) fn attrs_for(
     if style.strike {
         a = a.strikethrough().strikethrough_color(gc(pal.muted));
     }
+    if style.underline || style.link {
+        a = a.underline(cosmic_text::UnderlineStyle::Single);
+    }
     a
 }
 

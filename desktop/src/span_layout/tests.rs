@@ -37,6 +37,49 @@ fn assert_token(
 }
 
 #[test]
+fn underline_and_bold_styles_reach_text_attrs() {
+    let pal = Palette::new(false);
+    let base = BaseStyle {
+        family: FontKind::Sans,
+        size: 16.0,
+        line_height: 22.0,
+        weight: Weight::NORMAL,
+        color: pal.fg,
+        italic: false,
+    };
+    let attrs = attrs_for(
+        &base,
+        TStyle {
+            bold: true,
+            underline: true,
+            strike: true,
+            ..Default::default()
+        },
+        None,
+        &pal,
+    );
+    assert_eq!(attrs.weight, Weight::BOLD);
+    assert_eq!(
+        attrs.text_decoration.underline,
+        cosmic_text::UnderlineStyle::Single
+    );
+    assert!(attrs.text_decoration.strikethrough);
+
+    let md = MdStyle {
+        strong: true,
+        underline: true,
+        ..Default::default()
+    };
+    let st = span_style(&Span {
+        kind: SpanKind::Text,
+        byte: 0..1,
+        text: "x".to_owned(),
+        style: md,
+    });
+    assert!(st.bold && st.underline);
+}
+
+#[test]
 fn token_palette_matches_tauri_theme() {
     assert_token(TokenKind::Comment, 0x6e7781, 0x8b949e, true, false, None);
     assert_token(TokenKind::Keyword, 0xcf222e, 0xff7b72, false, false, None);

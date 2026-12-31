@@ -52,6 +52,7 @@ impl BlockKind {
 pub struct Style {
     pub strong: bool,
     pub emphasis: bool,
+    pub underline: bool,
     pub strikethrough: bool,
     pub code: bool,
     pub heading: Option<u8>,
@@ -549,7 +550,13 @@ impl Block {
                 if span.style.strikethrough {
                     out.push_str("<del>");
                 }
+                if span.style.underline {
+                    out.push_str("<u>");
+                }
                 out.push_str(&escape(&span.text));
+                if span.style.underline {
+                    out.push_str("</u>");
+                }
                 if span.style.strikethrough {
                     out.push_str("</del>");
                 }

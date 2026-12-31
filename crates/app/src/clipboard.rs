@@ -552,6 +552,7 @@ fn inline_of(el: &Element) -> String {
         "strong" | "b" => wrap("**", &inline_of_children(el)),
         "em" | "i" => wrap("*", &inline_of_children(el)),
         "del" | "s" | "strike" => wrap("~~", &inline_of_children(el)),
+        "u" | "ins" => wrap_pair("<u>", "</u>", &inline_of_children(el)),
         "code" => code_span(&text_content(el)),
         "a" => {
             let href = safe_url(el.attr("href").unwrap_or(""), false);
@@ -870,11 +871,15 @@ fn longest_run(text: &str, ch: char) -> usize {
 }
 
 fn wrap(marker: &str, text: &str) -> String {
+    wrap_pair(marker, marker, text)
+}
+
+fn wrap_pair(open: &str, close: &str, text: &str) -> String {
     let inner = normalize_inline(text);
     if inner.is_empty() {
         String::new()
     } else {
-        format!("{marker}{inner}{marker}")
+        format!("{open}{inner}{close}")
     }
 }
 
@@ -1119,6 +1124,10 @@ mod tests {
         assert_eq!(
             md("<p><strong>粗</strong><em>斜</em><del>删</del><code>a`b</code></p>"),
             "**粗***斜*~~删~~``a`b``"
+        );
+        assert_eq!(
+            md("<p><b><u>粗下划线</u></b><ins>插入</ins></p>"),
+            "**<u>粗下划线</u>**<u>插入</u>"
         );
         assert_eq!(
             md(

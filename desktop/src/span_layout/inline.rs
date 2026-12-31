@@ -180,6 +180,7 @@ pub(crate) fn span_style(span: &Span) -> TStyle {
         bold: s.strong,
         semibold: false,
         italic: s.emphasis,
+        underline: s.underline,
         strike: s.strikethrough,
         code: s.code || matches!(span.kind, SpanKind::Code),
         link: matches!(

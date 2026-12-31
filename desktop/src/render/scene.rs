@@ -4,9 +4,11 @@ use std::sync::Arc;
 use bytemuck::{Pod, Zeroable};
 use glyphon::{Buffer, Color as GColor};
 pub const LAYER_BASE: usize = 0;
-pub const LAYER_POPUP: usize = 1;
-pub const LAYER_MODAL: usize = 2;
-pub const LAYER_COUNT: usize = 3;
+/// 正文文字装饰（下划线 / 删除线）：盖在正文文字之上、弹层之下。
+pub const LAYER_DECOR: usize = 1;
+pub const LAYER_POPUP: usize = 2;
+pub const LAYER_MODAL: usize = 3;
+pub const LAYER_COUNT: usize = 4;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -80,7 +82,7 @@ pub struct Scene {
 impl Scene {
     pub fn new(width: f32, height: f32, scale: f32, clear: [f32; 4]) -> Self {
         Self {
-            layers: [Layer::default(), Layer::default(), Layer::default()],
+            layers: std::array::from_fn(|_| Layer::default()),
             width,
             height,
             scale,

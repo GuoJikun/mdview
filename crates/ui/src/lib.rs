@@ -18,4 +18,4 @@ pub use components::*;
 pub use flex::*;
 pub use geometry::{Insets, Rect};
 pub use layout::*;
-pub use theme::{Palette, Rgba, gc, hex, hexa, white};
+pub use theme::{Palette, Rgba, from_gc, gc, hex, hexa, white};

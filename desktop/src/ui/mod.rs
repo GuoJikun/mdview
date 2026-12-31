@@ -1,5 +1,5 @@
-use crate::render::{LAYER_BASE, LAYER_MODAL, LAYER_POPUP, Scene, TextDraw};
-use crate::theme::{Palette, Rgba, gc, hex, hexa, white};
+use crate::render::{LAYER_BASE, LAYER_DECOR, LAYER_MODAL, LAYER_POPUP, Scene, TextDraw};
+use crate::theme::{Palette, Rgba, from_gc, gc, hex, hexa, white};
 use glyphon::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Weight, Wrap};
 
 use std::collections::HashMap;

@@ -234,3 +234,14 @@ pub fn gc(c: Rgba) -> glyphon::Color {
         (c.a.clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
     )
 }
+
+/// 从 cosmic-text/glyphon 的 8-bit sRGB 颜色还原成线性空间色值
+pub fn from_gc(c: glyphon::Color) -> Rgba {
+    let (r, g, b, a) = c.as_rgba_tuple();
+    Rgba::new(
+        srgb_to_linear(r),
+        srgb_to_linear(g),
+        srgb_to_linear(b),
+        a as f32 / 255.0,
+    )
+}

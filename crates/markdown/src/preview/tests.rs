@@ -32,6 +32,15 @@ fn nested_ordered_items_keep_their_numbers() {
 }
 
 #[test]
+fn reading_html_renders_underline() {
+    let src = "<u>下划线</u> **<ins>粗下划线</ins>**\n";
+    let parsed = crate::parse(src, crate::MarkdownParser::gfm().options());
+    let html = parsed.to_html(src);
+    assert!(html.contains("<u>下划线</u>"), "{html}");
+    assert!(html.contains("<strong><u>粗下划线</u></strong>"), "{html}");
+}
+
+#[test]
 fn every_visible_char_gets_an_element() {
     let html = preview_html("**加粗**与`code`");
     assert!(html.contains("data-block=\"0\""));

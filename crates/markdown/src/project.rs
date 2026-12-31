@@ -195,6 +195,39 @@ fn collect_markers(
     pairs
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HtmlTagKind {
+    Strong,
+    Emphasis,
+    Underline,
+    Strike,
+    Break,
+}
+
+/// 识别常见内联 HTML 样式标签（<u>/<ins>、<b>/<strong>、<i>/<em>、<s>/<del>、<br>）。
+fn html_style_tag(raw: &str) -> Option<(bool, HtmlTagKind)> {
+    let s = raw.trim();
+    let inner = s.strip_prefix('<')?.strip_suffix('>')?.trim();
+    let (open, body) = match inner.strip_prefix('/') {
+        Some(rest) => (false, rest.trim_start()),
+        None => (true, inner),
+    };
+    let name = body
+        .split(|c: char| c.is_whitespace() || c == '/' || c == '>')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let kind = match name.as_str() {
+        "b" | "strong" => HtmlTagKind::Strong,
+        "i" | "em" => HtmlTagKind::Emphasis,
+        "u" | "ins" => HtmlTagKind::Underline,
+        "s" | "del" | "strike" => HtmlTagKind::Strike,
+        "br" => HtmlTagKind::Break,
+        _ => return None,
+    };
+    Some((open, kind))
+}
+
 pub fn parse(src: &str, options: Options) -> ParseResult {
     let ranges = split_blocks(src);
     let mut accs: Vec<Acc> = (0..ranges.len()).map(|_| Acc::default()).collect();
@@ -400,8 +433,38 @@ pub fn parse(src: &str, options: Options) -> ParseResult {
                     accs[owner].covered.push(inner);
                 }
             }
-            // 原始 HTML 降级为文本：pulldown 不会执行它，此处也只当纯文本投影。
+            // 常见内联 HTML 样式标签按语义投影：标签本身折叠隐藏，内容保留样式；
+            // 其余原始 HTML 降级为文本（pulldown 不会执行它，此处也只当纯文本投影）。
             Event::Html(raw) | Event::InlineHtml(raw) => {
+                if let Some((open, kind)) = html_style_tag(&raw)
+                    && let Some(owner) = owner_of(&ranges, range.start)
+                {
+                    if kind == HtmlTagKind::Break {
+                        if open {
+                            accs[owner].spans.push(Span {
+                                kind: SpanKind::Break { hard: true },
+                                byte: range.clone(),
+                                text: "\n".to_owned(),
+                                style: style.clone(),
+                            });
+                            accs[owner].covered.push(range);
+                        }
+                        continue;
+                    }
+                    if open {
+                        stack.push(style.clone());
+                        match kind {
+                            HtmlTagKind::Strong => style.strong = true,
+                            HtmlTagKind::Emphasis => style.emphasis = true,
+                            HtmlTagKind::Underline => style.underline = true,
+                            HtmlTagKind::Strike => style.strikethrough = true,
+                            HtmlTagKind::Break => {}
+                        }
+                    } else if let Some(prev) = stack.pop() {
+                        style = prev;
+                    }
+                    continue;
+                }
                 if let Some(owner) = owner_of(&ranges, range.start) {
                     if !raw.is_empty() {
                         let (byte, text) = clamp_to_block(&ranges[owner], &range, &raw);

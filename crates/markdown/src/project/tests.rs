@@ -630,6 +630,42 @@ fn footnote_definition_label_is_folded_but_content_visible() {
 }
 
 #[test]
+fn inline_html_style_tags_are_projected() {
+    let src = "<u>下划线</u> **<ins>粗下划线</ins>** <b>粗</b> <i>斜</i> <s>删</s> a<br>b\n";
+    let block = first_block(src);
+    let span = |text: &str| {
+        block
+            .spans
+            .iter()
+            .find(|s| s.text == text)
+            .unwrap_or_else(|| panic!("缺少文本片段 {text:?}"))
+    };
+    let under = span("下划线");
+    assert!(under.style.underline && !under.style.strong, "{under:?}");
+    let both = span("粗下划线");
+    assert!(both.style.strong && both.style.underline, "{both:?}");
+    assert!(span("粗").style.strong);
+    assert!(span("斜").style.emphasis);
+    assert!(span("删").style.strikethrough);
+
+    // 相邻的 `**` 与 HTML 标签可能合并到同一个隐藏区间，按拼接结果检查。
+    let hidden = hidden_text(src).concat();
+    for tag in [
+        "<u>", "</u>", "<ins>", "</ins>", "<b>", "</b>", "<i>", "</i>", "<s>", "</s>",
+    ] {
+        assert!(hidden.contains(tag), "标签 {tag} 应折叠隐藏: {hidden:?}");
+    }
+    assert!(!hidden.contains("下划线"), "可见文字不应被折叠: {hidden:?}");
+    assert!(
+        block
+            .spans
+            .iter()
+            .any(|s| matches!(s.kind, SpanKind::Break { hard: true })),
+        "<br> 应投影为硬换行"
+    );
+}
+
+#[test]
 fn merge_and_subtract_are_sane() {
     let merged = merge(vec![3..5, 1..4, 9..10]);
     assert_eq!(merged, vec![1..5, 9..10]);

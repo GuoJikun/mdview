@@ -1,1 +1,1 @@
-pub use ui::{Palette, Rgba, gc, hex, hexa, white};
+pub use ui::{Palette, Rgba, from_gc, gc, hex, hexa, white};

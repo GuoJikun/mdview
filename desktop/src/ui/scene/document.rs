@@ -1,5 +1,75 @@
 use super::*;
 
+/// glyphon 0.12 只绘制 glyph，不处理 cosmic-text 的 `LayoutRun::decorations`，
+/// 这里把下划线 / 删除线按布局结果转成矩形，画在独立图层上（盖住正文、位于弹层之下）。
+fn push_text_decorations(
+    p: &mut Painter<'_>,
+    buf: &Buffer,
+    base_x: f32,
+    base_y: f32,
+    clip: [f32; 4],
+    fallback: Rgba,
+) {
+    for run in buf.layout_runs() {
+        for span in run.decorations {
+            let glyphs = &run.glyphs[span.glyph_range.clone()];
+            if glyphs.is_empty() {
+                continue;
+            }
+            let mut x_min = f32::INFINITY;
+            let mut x_max = f32::NEG_INFINITY;
+            for g in glyphs {
+                x_min = x_min.min(g.x);
+                x_max = x_max.max(g.x + g.w);
+            }
+            let width = x_max - x_min;
+            if width <= 0.0 {
+                continue;
+            }
+            let deco = &span.data;
+            let td = &deco.text_decoration;
+            let font_size = span.font_size;
+            let base_color = span.color_opt.map(from_gc).unwrap_or(fallback);
+            let thickness = |metrics: cosmic_text::DecorationMetrics| {
+                (metrics.thickness * font_size).max(1.0).ceil()
+            };
+            let x = base_x + x_min;
+            match td.underline {
+                cosmic_text::UnderlineStyle::None => {}
+                cosmic_text::UnderlineStyle::Single => {
+                    let color = td.underline_color_opt.map(from_gc).unwrap_or(base_color);
+                    let th = thickness(deco.underline_metrics);
+                    let y = base_y + run.line_y - deco.underline_metrics.offset * font_size;
+                    push_clipped_rrect(p, LAYER_DECOR, [x, y, width, th], clip, 0.0, color);
+                }
+                cosmic_text::UnderlineStyle::Double => {
+                    let color = td.underline_color_opt.map(from_gc).unwrap_or(base_color);
+                    let th = thickness(deco.underline_metrics);
+                    let y = base_y + run.line_y - deco.underline_metrics.offset * font_size;
+                    push_clipped_rrect(p, LAYER_DECOR, [x, y, width, th], clip, 0.0, color);
+                    push_clipped_rrect(
+                        p,
+                        LAYER_DECOR,
+                        [x, y + th * 2.0, width, th],
+                        clip,
+                        0.0,
+                        color,
+                    );
+                }
+            }
+            if td.strikethrough {
+                let color = td
+                    .strikethrough_color_opt
+                    .map(from_gc)
+                    .unwrap_or(base_color);
+                let th = thickness(deco.strikethrough_metrics);
+                let y = base_y + run.line_y - deco.strikethrough_metrics.offset * font_size;
+                push_clipped_rrect(p, LAYER_DECOR, [x, y, width, th], clip, 0.0, color);
+            }
+        }
+    }
+}
+
 pub(super) fn paint_document(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut UiHits) -> bool {
     let layout = s.layout.as_ref();
     // 文档区
@@ -363,6 +433,7 @@ pub(super) fn paint_document(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mu
                                 color: gc(p.pal.fg),
                             },
                         );
+                        push_text_decorations(p, buf, sx, sy, doc_clip, p.pal.fg);
                     }
                 }
             }

@@ -48,6 +48,7 @@ pub(crate) struct TStyle {
     bold: bool,
     semibold: bool,
     italic: bool,
+    underline: bool,
     strike: bool,
     code: bool,
     link: bool,

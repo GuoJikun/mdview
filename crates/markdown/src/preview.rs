@@ -601,6 +601,9 @@ fn char_class(block: &Block, span_index: usize, byte: usize) -> String {
     if style.strikethrough {
         class.push_str("d ");
     }
+    if style.underline {
+        class.push_str("u ");
+    }
     if style.code {
         class.push_str("c ");
     }
@@ -738,6 +741,7 @@ body {
 #doc .b { font-weight: 650; }
 #doc .i { font-style: italic; }
 #doc .d { text-decoration: line-through; color: #6e7781; }
+#doc .u { text-decoration: underline; text-underline-offset: 2px; }
 #doc .c {
   font-family: "Cascadia Code", Consolas, monospace; font-size: .9em;
   background: #eff1f3; border-radius: 3px;

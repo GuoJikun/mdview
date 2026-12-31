@@ -7,6 +7,6 @@ mod scene;
 mod window;
 
 pub use offscreen::{create_headless_gpu, render_offscreen, save_png};
-pub use scene::{LAYER_BASE, LAYER_MODAL, LAYER_POPUP, Scene, TextDraw};
+pub use scene::{LAYER_BASE, LAYER_DECOR, LAYER_MODAL, LAYER_POPUP, Scene, TextDraw};
 pub(crate) use window::pick_alpha_mode;
 pub use window::{WindowGpu, create_window_gpu};
