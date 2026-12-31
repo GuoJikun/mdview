@@ -31,6 +31,8 @@ pub(crate) struct State {
     pub(crate) mode: Mode,
     pub(crate) theme: ThemeMode,
     pub(crate) system_dark: bool,
+    /// 当前窗口是否成功挂上原生半透明底材（Mica / vibrancy）。
+    pub(crate) native_backdrop: bool,
     pub(crate) prefs: Prefs,
     pub(crate) menu_open: Option<MenuId>,
     pub(crate) sub_open: Option<usize>,
@@ -87,6 +89,7 @@ impl State {
             mode: Mode::Wysiwyg,
             theme: ThemeMode::System,
             system_dark: false,
+            native_backdrop: false,
             prefs: Prefs::default(),
             menu_open: None,
             sub_open: None,

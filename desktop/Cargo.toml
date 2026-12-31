@@ -20,3 +20,4 @@ markdown = { workspace = true }
 app = { workspace = true }
 support = { workspace = true }
 log = { workspace = true }
+window-vibrancy = "0.8"

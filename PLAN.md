@@ -1,6 +1,6 @@
 # PLAN.md — mdview 开发计划与执行进度
 
-> 最后更新：2026-12-30
+> 最后更新：2026-12-31
 > 适用对象：接手本项目的 AI 或开发者。**本文自包含**，读完即可继续，不需要任何历史对话。
 > 当前桌面端为 `desktop/`（crate `mdview-gpu`）：winit + wgpu + cosmic-text / glyphon 完全自绘，**不依赖 Tauri、WebView、Node 或 Vue**。每次有实质进展请同步更新第 5 节进度、第 6 节边界与第 9 节命令。
 
@@ -39,6 +39,7 @@
 17. **工作区与搜索规则**：目录懒加载且只读一层；只列 `.md` / `.markdown` / `.txt` 与子目录，过滤 `.` 开头项与 `node_modules` / `target` / `dist` 等工程目录，单层上限 1000 项并标截断；全文搜索字面量匹配、每行首个命中、200 命中 / 2000 文件 / 深度 16 / 单文件 8 MiB 上限，跳过隐藏项、工程目录与符号链接。
 18. **同步滚动按真实坐标判定**：大纲当前节与侧栏滚动按标题排版后的实际位置计算，不用滚动百分比估算。
 19. **多窗口与单实例**：每个窗口独立持有 `State` / `WindowGpu`，窗口事件按 `WindowId` 分发；`should_exit` 只代表本窗口关闭，根事件循环移除窗口，最后一个窗口关闭才退出；单实例用配置目录下的进程文件锁 `instance.lock` + 请求目录 `instance-requests/`，后启动进程把按自身 cwd 转成绝对路径的参数写进请求文件后退出，主实例轮询取走（带路径新开窗口、无路径聚焦活动窗口）；共享偏好由各窗口按字段合并写 `config.txt`，主窗口位置 / 大小 / 最大化由 `plugins/window_state.rs` 单独缓存到 `window-state.txt`，避免多窗口互相覆盖。
+20. **原生底材与透明画布**：Windows 透明窗口必须用 DX12 `DxgiFromVisual` DirectComposition 交换链 + `PreMultiplied` alpha + `with_no_redirection_bitmap(true)`（默认 HWND 交换链只支持 Opaque，GDI 重定向表面会盖住 Mica）；macOS 用透明窗口 + Metal `PostMultiplied` surface。只有底材真的生效（`State::native_backdrop`）才把清屏色设为透明并玻璃化标题栏，底材不可用时必须回退不透明纯色，不能露出未着色的空白窗口。
 
 ---
 
@@ -97,6 +98,7 @@ desktop/     自绘桌面端（crate mdview-gpu）：窗口、GPU 渲染、排�
 |---|---|
 | `main.rs` | 仅入口：模块声明、参数解析、日志初始化、`--snap` / `--selftest` / 正常运行分派 |
 | `platform.rs` | 日志目录初始化、外链 / 目录 / 资源管理器打开等系统调用 |
+| `backdrop.rs` | 原生半透明底材：Windows 11 Mica / macOS vibrancy，不可用时返回失败由绘制层回退纯色 |
 | `model.rs` | 桌面端共享类型：`Mode` / `Prefs` / `Doc`（`AppState` 包装）/ 确认框状态 / `AppEvent` 等 |
 | `menu.rs` | 菜单模型与 `menu_items`（含快捷键文案） |
 | `geometry.rs` | 逻辑几何：`Rect` / `Geom` / `geom` / 列号计算 |
@@ -165,6 +167,7 @@ byte   0  2  5  8  10
 ### 窗口与外壳
 
 - winit 无边框窗口、自绘 30px 标题栏、拖动 / 边缘缩放 / 最大化、Windows / macOS 阴影；
+- 原生半透明底材：Windows 11 Mica / macOS vibrancy；Windows 透明窗口走 DX12 DirectComposition + PreMultiplied alpha + 无重定向位图，底材生效时正文画布透明、标题栏 / 标签栏叠 92% 主题底色玻璃层；主题或系统明暗切换时重挂材质，Windows 10 / Linux 或接口失败时回退不透明纯色；
 - 多窗口与单实例：`文件 → 新建窗口` / `Ctrl+Shift+N` 创建独立窗口（各自标签、编辑状态与 GPU 表面，级联偏移）；关闭当前窗口不影响其它窗口，最后一个关闭才退出；主窗口位置 / 尺寸 / 最大化状态持久化恢复；单实例文件锁 + 请求目录，第二实例带文件时在主实例新窗口打开、不带文件聚焦已有窗口；
 - 标题栏菜单（文件 / 编辑 / 插入 / 视图 / 转到 / 帮助）与二级子菜单（最近打开 / 主题）；
 - 多标签栏、232px 侧栏（上方工作区、下方大纲）、29px 状态栏、查找替换浮层、偏好设置 / 快捷键 / 关于 / 确认弹窗、Toast 3 秒自动收起；
@@ -198,7 +201,7 @@ byte   0  2  5  8  10
 - 工作区侧栏操作按钮以文字（新 / 夹 / 改 / 显 / 删）呈现，没有 hover 提示与右键菜单；
 - 剪贴板只支持纯文本，未做富文本粘贴（HTML→Markdown）与复制写 `text/html`；
 - 查找正则基于 `regex`，不支持环视断言（`(?=)` / `(?<=)`）；
-- 尚未支持皮肤与原生半透明底材、应用内更新检查、i18n 文案表、打包配置；多窗口只持久化主窗口位置 / 尺寸 / 最大化状态，重启不会恢复全部窗口，崩溃副本只在首个窗口提示恢复；
+- 尚未支持皮肤（HyperOS 4.0 / macOS · Mica 两套风格，当前只有明暗主题）、应用内更新检查、i18n 文案表、打包配置；原生半透明底材 Windows 只挂 Mica（Windows 10 回退纯色，不挂 Acrylic），Linux 回退纯色；多窗口只持久化主窗口位置 / 尺寸 / 最大化状态，重启不会恢复全部窗口，崩溃副本只在首个窗口提示恢复；
 - 尚未接无障碍树（AccessKit）、菜单键盘方向键导航、弹窗 Tab 焦点陷阱；
 - 点击大纲后高亮钉住项未做（尾部标题受最大滚动位置限制时会回到上一项）。
 
@@ -254,6 +257,7 @@ cargo run -p cli -- <file> outline|stats|blocks|spans|layout|preview|html
 | 窗口外壳 / 状态 / 界面绘制 | `desktop/src/shell/`、`desktop/src/state/`、`desktop/src/ui/` |
 | 停靠点排版与映射 | `desktop/src/span_layout.rs`、`doc.rs` |
 | GPU 管线 | `desktop/src/render.rs` |
+| 原生底材与透明 surface | `desktop/src/backdrop.rs`、`desktop/src/render/window.rs`、`desktop/src/ui/scene/mod.rs` |
 | 工作区与全文搜索 | `crates/app/src/workspace.rs`（界面在 `desktop/src/state/workspace_ops.rs`、`ui/scene.rs`） |
 | 持久化与崩溃备份 | `desktop/src/persist.rs` |
 | 命令行入口 | `crates/cli/src/main.rs` |

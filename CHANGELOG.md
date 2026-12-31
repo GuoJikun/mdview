@@ -8,6 +8,8 @@
 
 ### 自绘桌面端（desktop）
 
+- 新增原生半透明底材：Windows 11 挂 Mica、macOS 挂 `NSVisualEffectView` vibrancy；Windows 窗口改为透明 + 无重定向位图，渲染走 DX12 DirectComposition 交换链与 PreMultiplied alpha，避免 GDI 垫层或 Opaque 交换链把系统材质盖成白板；底材生效时正文画布清屏透明、标题栏 / 标签栏叠 92% 主题底色的玻璃层、状态栏沿用半透明底色；主题或系统明暗切换时重挂材质，Windows 10 / Linux 或系统接口失败时自动回退不透明纯色；启动与底材应用结果写入日志，自检补底材场景与 surface alpha 模式选择用例
+- 继续拆分大文件：`desktop/src/ui/scene.rs` 按标题栏/标签栏/侧栏/正文/状态栏/浮层拆为 `ui/scene/`；`render.rs` 拆为 `render/{scene,gpu,image,window,offscreen}.rs`；`span_layout.rs` 拆为 `span_layout/{mod,inline,buffer,table}.rs` 且测试移到 `span_layout/tests.rs`；`edit.rs` 拆为 `edit/{lines,markers,enter,indent,block,table}.rs`；`ui/dialogs.rs` 拆为 `ui/dialogs/{mod,confirm,settings,shortcuts,about}.rs`；`markdown` 的 `project.rs` / `preview.rs` / `layout.rs` 测试移到各自 `tests.rs`，`preview` 的表格测试移到 `grid_tests.rs`
 - 拆分 `crates/app/src/state.rs`（5238 行 → `state/mod.rs` 约 437 行）：类型与消息协议拆到 `state/message.rs`，编辑语义按领域拆到 `table` / `indent` / `line` / `inline` / `delete` / `newline` / `selection` 子模块，147 个测试按功能拆到 `state/tests/{table,edit,inline,indent,selection,file}.rs`，公开 API 与既有行为保持不变
 - 模块拆分与公共逻辑上移：`main.rs` 从 8600+ 行收敛为入口分派，桌面端拆为 `platform` / `model` / `menu` / `geometry` / `state/{files,workspace_ops,find,edit_ops,view}` / `ui/{scene,findbar,menu,dialogs,empty}` / `shell/{window,events,keyboard}` / `scenes` / `snapshot` / `selftest`；文件编码与行尾读写、原子写、文件指纹收进 `support::fs`，HTML 导出收进 `markdown::export_html`，工作区模型与查找替换算法收进 `app::workspace` / `app::find`，桌面端测试夹具改读 `desktop/tests/fixtures`，不再依赖 `src-tauri`
 - 日志落盘对齐：启动时接入 `support::logging` 滚动日志（`mdview.log` / `error.log` 各 1 MB × 5，落到程序同级 `logs/`，不可写时回落用户目录），帮助菜单新增「打开日志目录」；启动 / 自检 / 截图 / 窗口创建与关闭 / 单实例请求 / 文件打开保存导出重载 / 工作区新建重命名删除 / 图片插入 / 外部修改 / 崩溃恢复与自动保存错误写入日志，补全 `desktop/Cargo.toml` 对 `support` 与 `log` 的依赖

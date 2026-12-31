@@ -45,6 +45,7 @@ impl WindowApp {
             saved_cfg,
             saved_recent,
             saved_window,
+            backdrop_dark: None,
         }
     }
 
@@ -83,15 +84,21 @@ impl WindowApp {
         // 无边框窗口在支持的平台启用系统窗口阴影：
         // Windows 用 DWM 的 undecorated shadow，macOS 用 NSWindow.hasShadow。
         // 其余平台（X11 / Wayland）由窗口管理器 / 合成器决定是否给阴影。
+        // Windows 用无重定向位图的透明窗口 + DirectComposition 交换链承载 Mica：
+        // 有 GDI 重定向表面垫在下面会把系统底材盖成一块白板。macOS 的透明窗口
+        // 让 NSVisualEffectView 透出来。
         #[cfg(target_os = "windows")]
         {
             use winit::platform::windows::WindowAttributesExtWindows;
-            attrs = attrs.with_undecorated_shadow(true);
+            attrs = attrs
+                .with_undecorated_shadow(true)
+                .with_transparent(true)
+                .with_no_redirection_bitmap(true);
         }
         #[cfg(target_os = "macos")]
         {
             use winit::platform::macos::WindowAttributesExtMacOS;
-            attrs = attrs.with_has_shadow(true);
+            attrs = attrs.with_has_shadow(true).with_transparent(true);
         }
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
         window.set_ime_allowed(true);
@@ -99,6 +106,8 @@ impl WindowApp {
         if let Some(theme) = window.theme() {
             app.state.system_dark = theme == winit::window::Theme::Dark;
         }
+        // 底材要在首帧绘制前挂上，避免第一帧按纯色画出来再闪一下。
+        app.sync_backdrop(&window);
         let size = window.inner_size();
         app.state.scale = scale;
         let actual = (size.width as f32 / scale, size.height as f32 / scale);
@@ -315,10 +324,25 @@ impl WindowApp {
         self.request_redraw();
     }
 
+    /// 把原生底材同步到当前主题的明暗；系统底材未变化时不重复调用。
+    pub(crate) fn sync_backdrop(&mut self, window: &Window) {
+        let dark = self.state.effective_dark();
+        if self.backdrop_dark == Some(dark) {
+            return;
+        }
+        self.backdrop_dark = Some(dark);
+        let active = backdrop::apply(window, dark);
+        if active != self.state.native_backdrop {
+            self.state.native_backdrop = active;
+            self.needs_repaint = true;
+        }
+    }
+
     pub(crate) fn redraw(&mut self) {
         let Some(window) = self.window.clone() else {
             return;
         };
+        self.sync_backdrop(&window);
         if self.state.expire_toast(Instant::now()) {
             self.needs_repaint = true;
         }

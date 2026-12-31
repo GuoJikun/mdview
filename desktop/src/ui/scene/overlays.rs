@@ -1,0 +1,43 @@
+use super::*;
+
+pub(super) fn paint_overlays(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut UiHits) {
+    // 查找栏
+    if s.find_open {
+        paint_findbar(p, s, &g, hits);
+    }
+
+    // 菜单弹层
+    if let Some(menu) = s.menu_open {
+        paint_menu(p, s, menu, hits);
+    }
+
+    // 弹窗
+    if let Some(kind) = s.dialog {
+        paint_dialog(p, s, &g, kind, hits);
+    }
+
+    // 确认框
+    if let Some(confirm) = &s.confirm {
+        paint_confirm(p, confirm, &g, hits);
+    }
+
+    // Toast
+    if !s.toast.is_empty() {
+        let tw = p.measure(&s.toast, 13.0, Weight::NORMAL, Family::SansSerif);
+        let w = (tw + 28.0).max(80.0).min(g.w - 32.0);
+        let x = (g.w - w) * 0.5;
+        let y = (g.h - 64.0 - 30.0).max(TITLE_H);
+        p.rrect(LAYER_POPUP, x, y, w, 30.0, 6.0, p.pal.toast_bg);
+        p.text_center_y(
+            LAYER_POPUP,
+            &s.toast,
+            x + 14.0,
+            y + 15.0,
+            13.0,
+            Weight::NORMAL,
+            p.pal.toast_fg,
+            Family::SansSerif,
+            Some([x, y, w, 30.0]),
+        );
+    }
+}

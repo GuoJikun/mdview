@@ -13,6 +13,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, ResizeDirection, Window, WindowId};
 
+use crate::backdrop;
 use crate::doc;
 use crate::doc::FontKind;
 use crate::edit;
@@ -52,6 +53,9 @@ struct WindowApp {
     pub(crate) saved_cfg: persist::StoredConfig,
     pub(crate) saved_recent: Vec<PathBuf>,
     pub(crate) saved_window: CachedWindowState,
+    /// 上次成功/尝试把底材切换到哪套明暗；`None` 表示尚未应用。主题或系统
+    /// 明暗变化时据此重新调用系统底材接口。
+    pub(crate) backdrop_dark: Option<bool>,
 }
 
 struct App {

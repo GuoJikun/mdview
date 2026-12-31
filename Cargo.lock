@@ -2830,6 +2830,7 @@ dependencies = [
  "rfd",
  "support",
  "wgpu",
+ "window-vibrancy",
  "winit",
 ]
 

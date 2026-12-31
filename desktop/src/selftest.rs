@@ -11,7 +11,7 @@ use crate::persist;
 use crate::platform::{current_log_dir, open_url};
 use crate::plugins;
 use crate::plugins::window_state::{self, WindowState as CachedWindowState};
-use crate::render::{LAYER_BASE, create_headless_gpu, render_offscreen};
+use crate::render::{LAYER_BASE, create_headless_gpu, pick_alpha_mode, render_offscreen};
 use crate::scenes::*;
 use crate::state::view::*;
 use crate::state::*;
@@ -832,6 +832,39 @@ pub(crate) fn run_selftest() -> Result<(), String> {
             return Err("stale requests should be cleared on acquire".into());
         }
         drop(primary3);
+    }
+    // 10) 原生半透明底材：生效时画布清屏透明、标题栏是 92% 玻璃层；
+    // 底材不可用时回到不透明纯色，surface 按平台挑能保留 alpha 的合成模式。
+    {
+        let mut st = State::new();
+        st.window_size = (900.0, 600.0);
+        st.scale = 1.0;
+        st.native_backdrop = false;
+        let (solid, _) = paint_scene(&st, &mut gpu.font_system);
+        if (solid.clear[3] - 1.0).abs() > 0.001 {
+            return Err(format!("solid clear should be opaque: {:?}", solid.clear).into());
+        }
+        st.native_backdrop = true;
+        let (glass, _) = paint_scene(&st, &mut gpu.font_system);
+        if glass.clear[3].abs() > 0.001 {
+            return Err(format!("backdrop clear should be transparent: {:?}", glass.clear).into());
+        }
+        let bar_alpha = glass.layers[LAYER_BASE]
+            .shapes
+            .first()
+            .map(|s| s.color[3])
+            .unwrap_or(0.0);
+        if (bar_alpha - 0.92).abs() > 0.001 {
+            return Err(format!("glass titlebar alpha wrong: {bar_alpha}").into());
+        }
+        use wgpu::CompositeAlphaMode::{Auto, Opaque, PostMultiplied, PreMultiplied};
+        if pick_alpha_mode(&[Opaque, PostMultiplied, PreMultiplied], true) != PreMultiplied
+            || pick_alpha_mode(&[Opaque, PostMultiplied], true) != PostMultiplied
+            || pick_alpha_mode(&[Opaque], true) != Auto
+            || pick_alpha_mode(&[Opaque, PreMultiplied], false) != Auto
+        {
+            return Err("surface alpha mode selection wrong".into());
+        }
     }
     persist::set_config_dir(None);
     let _ = std::fs::remove_dir_all(&tmp);

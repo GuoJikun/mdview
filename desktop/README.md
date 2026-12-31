@@ -4,8 +4,9 @@
 
 ## 技术栈
 
-- 窗口 / 事件：`winit`（无边框窗口，自绘标题栏，自己处理拖动、边缘缩放、最大化；Windows 启用 `with_undecorated_shadow(true)`、macOS 启用 `with_has_shadow(true)` 获得系统窗口阴影）
-- GPU：`wgpu`（圆角矩形 SDF 实例化管线 + glyphon 文本管线）
+- 窗口 / 事件：`winit`（无边框窗口，自绘标题栏，自己处理拖动、边缘缩放、最大化；Windows 启用 `with_undecorated_shadow(true)`、`with_no_redirection_bitmap(true)` 与透明窗口，macOS 启用 `with_has_shadow(true)` 与透明窗口获得系统窗口阴影与底材通道）
+- GPU：`wgpu`（圆角矩形 SDF 实例化管线 + glyphon 文本管线；Windows 走 DX12 `DxgiFromVisual` DirectComposition 交换链 + `PreMultiplied` alpha，macOS 走 Metal `PostMultiplied` 透明 surface）
+- 原生半透明底材：`window-vibrancy` 挂 Windows 11 Mica / macOS vibrancy（`desktop/src/backdrop.rs`）；底材不可用（Windows 10、Linux、接口失败）时自动回退不透明纯色
 - 文本排版：`cosmic-text` / `glyphon`（字体回退、CJK、断行、字形图集）
 - 剪贴板：`arboard`；系统文件对话框：`rfd`
 - Markdown 解析与状态机：复用工作区内核 `crates/markdown`（`pulldown-cmark` 整篇解析产出 `spans + hidden`）、`crates/app`（`AppState` / `Message`）、`crates/core`（`Document` / `Transaction`）
@@ -19,7 +20,7 @@
 - 底部 29px 等宽状态栏（块 / 字数 / 停靠点 / 列 / 修订号 / 编码 / 提示）；光标在表格里时出现「行+ 行− 列+ 列− ↑ ↓」工具条
 - 右上角浮动查找替换栏（`Aa` / `ab` / `.*` / 保留大小写 / 仅选区；正则替换支持 `$1` 捕获组、`m` 多行语义）
 - 菜单弹层与二级子菜单（最近打开 / 主题）、偏好设置 / 快捷键 / 关于弹窗、通用确认框、Toast（约 3 秒自动收起）
-- 明暗主题（跟随系统 / 亮色 / 暗色，色板定义在 `desktop/src/theme.rs`）
+- 明暗主题（跟随系统 / 亮色 / 暗色，色板定义在 `desktop/src/theme.rs`）；原生半透明底材生效时正文画布透明透出系统材质，标题栏 / 标签栏叠 92% 主题底色玻璃层，主题与系统明暗变化时重挂 Mica / vibrancy
 - 偏好设置：正文字体、字号、正文宽度、Tab 宽度、启动视图、自动保存；与主题、最近打开、工作区、窗口尺寸一起持久化到配置目录（`%APPDATA%\mdview` / macOS Application Support / `$XDG_CONFIG_HOME/mdview`）
 - 运行日志：启动时通过 `support::init_logging_default` 初始化滚动日志（程序同级 `logs/`，不可写时回落用户目录；`mdview.log` 与 `error.log` 各按 1 MB × 5 滚动），帮助菜单提供「打开日志目录」；启动 / 自检 / 窗口创建关闭 / 单实例请求 / 文件打开保存导出重载 / 工作区增删改 / 图片插入 / 外部修改 / 崩溃恢复与自动保存错误均落盘
 - 无头渲染：`--snap` 走离屏 wgpu 纹理，不创建窗口也能出 PNG
@@ -84,7 +85,7 @@ cargo run -- --size 900x600 --snap shot.png path/to/file.md   # 直接截某个�
 
 场景：`empty`、`demo`、`dark`、`reading`、`source`、`find`、`menu`、`submenu`、`tabs`、`workspace`、`settings`、`shortcuts`、`about`、`table`、`code`、`mid`、`low`。
 
-自检（命中测试 / 展开 / 编辑撤销 / 查找替换 / 源码布局 / 持久化 / 崩溃备份 / 外部修改 / 智能编辑 / 表格操作 / 链接识别 / 代码着色 / 图片布局与纹理像素采样 / 视觉行 / 工作区树与全文搜索）：
+自检（命中测试 / 展开 / 编辑撤销 / 查找替换 / 源码布局 / 持久化 / 崩溃备份 / 外部修改 / 智能编辑 / 表格操作 / 链接识别 / 代码着色 / 图片布局与纹理像素采样 / 视觉行 / 工作区树与全文搜索 / 原生底材透明场景与 surface alpha 模式）：
 
 ```bash
 cargo run -- --selftest
@@ -96,6 +97,6 @@ cargo run -- --selftest
 - 工作区侧栏的目录行操作按钮以简洁文字（新 / 夹 / 改 / 显 / 删）呈现，没有 hover 提示与右键菜单；
 - 剪贴板只支持纯文本，未做富文本粘贴（HTML→Markdown）与复制写 `text/html`；
 - 查找正则基于 Rust `regex`，不支持环视断言（`(?=)` / `(?<=)`）；
-- 尚未支持皮肤与原生半透明底材、应用内更新检查、i18n 文案表、打包配置；多窗口只持久化主窗口的位置 / 尺寸 / 最大化状态，重启不会恢复全部窗口，崩溃副本只在首个窗口提示恢复；
+- 尚未支持皮肤（HyperOS 4.0 / macOS · Mica 两套风格，当前只有明暗主题）、应用内更新检查、i18n 文案表、打包配置；原生半透明底材 Windows 只挂 Mica（Windows 10 回退纯色，不挂 Acrylic），Linux 回退纯色；多窗口只持久化主窗口的位置 / 尺寸 / 最大化状态，重启不会恢复全部窗口，崩溃副本只在首个窗口提示恢复；
 - 尚未接无障碍树（AccessKit）、菜单键盘方向键导航、弹窗 Tab 焦点陷阱；
 - 点击大纲后高亮钉住项未做（尾部标题受最大滚动位置限制时会回到上一项）。
