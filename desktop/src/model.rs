@@ -220,7 +220,7 @@ impl Doc {
         enc: TextEncoding,
     ) -> Self {
         let fingerprint = path.as_deref().and_then(support::fingerprint);
-        let app = AppState::open(&text, path.clone(), &NOOP_STORE);
+        let app = AppState::open_without_frames(&text, path.clone(), &NOOP_STORE);
         let mut doc = Self {
             id,
             app,

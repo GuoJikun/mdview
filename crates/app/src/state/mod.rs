@@ -46,10 +46,30 @@ pub struct AppState {
     frames: Vec<BlockFrame>,
     saved_fingerprint: Option<Fingerprint>,
     parser: MarkdownParser,
+    /// 是否需要为旧 WebView 前端生成逐块 HTML 帧；自绘桌面端只消费 parsed/layout。
+    render_frames: bool,
 }
 
 impl AppState {
     pub fn open(content: impl AsRef<str>, path: Option<PathBuf>, files: &impl FileStore) -> Self {
+        Self::open_with_frames(content, path, files, true)
+    }
+
+    /// 自绘桌面端入口：跳过每块 HTML 的生成与 diff（`Effect::Patch`），输入只做解析与停靠点表。
+    pub fn open_without_frames(
+        content: impl AsRef<str>,
+        path: Option<PathBuf>,
+        files: &impl FileStore,
+    ) -> Self {
+        Self::open_with_frames(content, path, files, false)
+    }
+
+    fn open_with_frames(
+        content: impl AsRef<str>,
+        path: Option<PathBuf>,
+        files: &impl FileStore,
+        render_frames: bool,
+    ) -> Self {
         let saved_fingerprint = path.as_deref().and_then(|p| files.fingerprint(p).ok());
         let mut state = Self {
             document: Document::new(content),
@@ -65,6 +85,7 @@ impl AppState {
             frames: Vec::new(),
             saved_fingerprint,
             parser: MarkdownParser::gfm(),
+            render_frames,
         };
         state.reparse();
         state
@@ -77,7 +98,9 @@ impl AppState {
         self.parsed = self.parser.parse(&source);
         self.source_map = self.parsed.source_map();
         self.layout = DocumentLayout::build(&source, &self.parsed);
-        self.frames = block_frames(&source, &self.parsed, &self.layout);
+        if self.render_frames {
+            self.frames = block_frames(&source, &self.parsed, &self.layout);
+        }
     }
 
     /// 当前渲染帧（每块一份 HTML + 全局停靠点区间）。
@@ -379,20 +402,24 @@ impl AppState {
         }
         self.dirty = true;
         // 先摘走旧帧再重解析，避免为求差集克隆整份 HTML
-        let old = std::mem::take(&mut self.frames);
+        let old = if self.render_frames {
+            std::mem::take(&mut self.frames)
+        } else {
+            Vec::new()
+        };
         self.reparse();
         let anchor = self.stop_at_char(anchor);
         let head = self.stop_at_char(head);
         self.selection = Selection::new(anchor, head);
         let revision = self.document.revision().0;
-        let mut effects = vec![
-            Effect::ScheduleParse { revision },
-            Effect::Patch {
+        let mut effects = vec![Effect::ScheduleParse { revision }];
+        if self.render_frames {
+            effects.push(Effect::Patch {
                 revision,
                 patch: diff_frames(&old, &self.frames),
-            },
-            self.cursor_effect(),
-        ];
+            });
+        }
+        effects.push(self.cursor_effect());
         if let Some(sel) = self.selection_effect() {
             effects.push(sel);
         }

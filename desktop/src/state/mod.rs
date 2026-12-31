@@ -27,9 +27,7 @@ mod workspace_ops;
 
 /// 影响排版结果的输入快照；只做滚动、选区、悬停等重绘时键不变，复用已有排版。
 #[derive(Clone, PartialEq)]
-struct LayoutKey {
-    doc_id: u64,
-    revision: u64,
+struct LayoutStyleKey {
     source_active: bool,
     mode: Mode,
     dark: bool,
@@ -37,6 +35,13 @@ struct LayoutKey {
     font_size: u32,
     width: u32,
     content_width: u32,
+}
+
+#[derive(Clone, PartialEq)]
+struct LayoutKey {
+    doc_id: u64,
+    revision: u64,
+    style: LayoutStyleKey,
     path: Option<PathBuf>,
 }
 
@@ -87,6 +92,7 @@ pub(crate) struct State {
     pub(crate) outline_active: usize,
     pub(crate) layout: Option<DocLayout>,
     layout_key: Option<LayoutKey>,
+    block_cache: span_layout::BlockCache,
     pub(crate) preedit: String,
     pub(crate) ime_enabled: bool,
     pub(crate) mouse_selecting: bool,
@@ -146,6 +152,7 @@ impl State {
             outline_active: 0,
             layout: None,
             layout_key: None,
+            block_cache: Default::default(),
             preedit: String::new(),
             ime_enabled: false,
             mouse_selecting: false,
@@ -207,13 +214,15 @@ impl State {
         LayoutKey {
             doc_id: doc.id,
             revision: doc.revision,
-            source_active: doc.source_active,
-            mode: self.mode,
-            dark: self.effective_dark(),
-            font: self.prefs.font,
-            font_size: self.prefs.font_size.to_bits(),
-            width: self.prefs.width.to_bits(),
-            content_width: g.content_w.to_bits(),
+            style: LayoutStyleKey {
+                source_active: doc.source_active,
+                mode: self.mode,
+                dark: self.effective_dark(),
+                font: self.prefs.font,
+                font_size: self.prefs.font_size.to_bits(),
+                width: self.prefs.width.to_bits(),
+                content_width: g.content_w.to_bits(),
+            },
             path: doc.path.clone(),
         }
     }
@@ -227,6 +236,13 @@ impl State {
     }
     pub(crate) fn rebuild_layout(&mut self, fs: &mut FontSystem) {
         let key = self.layout_key();
+        if self
+            .layout_key
+            .as_ref()
+            .is_none_or(|old| old.style != key.style)
+        {
+            self.block_cache.clear();
+        }
         let g = self.geom();
         let pal = Palette::new(self.effective_dark());
         let reading = self.mode == Mode::Reading;
@@ -249,8 +265,9 @@ impl State {
             base_dir: base_dir.as_deref(),
         };
         let layout = {
-            let doc = self.doc();
-            span_layout::build_layout(&doc.text, &doc.app.parsed, fs, &cfg)
+            let active = self.active.min(self.docs.len().saturating_sub(1));
+            let doc = &self.docs[active];
+            span_layout::build_layout(&doc.text, &doc.app.parsed, fs, &cfg, &mut self.block_cache)
         };
         self.layout = Some(layout);
         self.layout_key = Some(key);

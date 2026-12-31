@@ -166,6 +166,7 @@ mod tests {
         st.docs[0] = Doc::from_text(1, None, "abc\n\n**def**".into(), TextEncoding::Utf8);
         st.ensure_layout(&mut gpu.font_system);
         let old = Arc::clone(&st.layout.as_ref().unwrap().buffers[0]);
+        let old_second = Arc::clone(&st.layout.as_ref().unwrap().buffers[1]);
         st.scroll_by(24.0);
         st.ensure_layout(&mut gpu.font_system);
         let after_scroll = Arc::clone(&st.layout.as_ref().unwrap().buffers[0]);
@@ -174,5 +175,26 @@ mod tests {
         st.ensure_layout(&mut gpu.font_system);
         let after_edit = Arc::clone(&st.layout.as_ref().unwrap().buffers[0]);
         assert!(!Arc::ptr_eq(&old, &after_edit), "编辑后必须重建排版");
+        let after_second = Arc::clone(&st.layout.as_ref().unwrap().buffers[1]);
+        assert!(
+            Arc::ptr_eq(&old_second, &after_second),
+            "未改动块应复用排版"
+        );
+        let edited = st.docs[0].text.clone();
+        let mut fresh = State::new();
+        fresh.window_size = (900.0, 600.0);
+        fresh.scale = 1.0;
+        fresh.docs[0] = Doc::from_text(2, None, edited, TextEncoding::Utf8);
+        fresh.ensure_layout(&mut gpu.font_system);
+        let a = st.layout.as_ref().unwrap();
+        let b = fresh.layout.as_ref().unwrap();
+        assert_eq!(a.total_height, b.total_height);
+        assert_eq!(a.blocks.len(), b.blocks.len());
+        for (x, y) in a.blocks.iter().zip(&b.blocks) {
+            assert_eq!(
+                (x.start, x.end, x.y, x.height),
+                (y.start, y.end, y.y, y.height)
+            );
+        }
     }
 }
