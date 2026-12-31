@@ -22,3 +22,5 @@ support = { workspace = true }
 ui = { workspace = true }
 log = { workspace = true }
 window-vibrancy = "0.8"
+accesskit = "0.25.2"
+accesskit_winit = { version = "0.34.2", default-features = false, features = ["rwh_06"] }

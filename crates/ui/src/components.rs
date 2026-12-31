@@ -127,6 +127,7 @@ pub struct Button<'a> {
     pub pad_x: f32,
     pub border: Option<Rgba>,
     pub clip: Option<[f32; 4]>,
+    pub focused: bool,
 }
 
 impl<'a> Button<'a> {
@@ -141,6 +142,7 @@ impl<'a> Button<'a> {
             pad_x: 14.0,
             border: None,
             clip: None,
+            focused: false,
         }
     }
 
@@ -155,6 +157,7 @@ impl<'a> Button<'a> {
             pad_x: 14.0,
             border: None,
             clip: None,
+            focused: false,
         }
     }
 
@@ -187,17 +190,40 @@ impl<'a> Button<'a> {
         self.clip = clip;
         self
     }
+
+    pub fn focused(mut self, focused: bool) -> Self {
+        self.focused = focused;
+        self
+    }
 }
 
 pub fn paint_button<P: Canvas + ?Sized>(p: &mut P, layer: usize, r: Rect, btn: Button<'_>) {
     let pal = *p.palette();
     let fg = match btn.kind {
         ButtonKind::Primary => {
-            p.rrect(layer, r.x, r.y, r.w, r.h, btn.radius, pal.accent);
+            if btn.focused {
+                p.border_rect(
+                    layer,
+                    r.x,
+                    r.y,
+                    r.w,
+                    r.h,
+                    btn.radius,
+                    2.0,
+                    white(),
+                    pal.accent,
+                );
+            } else {
+                p.rrect(layer, r.x, r.y, r.w, r.h, btn.radius, pal.accent);
+            }
             white()
         }
         ButtonKind::Secondary => {
-            let border = btn.border.unwrap_or(pal.hairline);
+            let border = if btn.focused {
+                pal.accent
+            } else {
+                btn.border.unwrap_or(pal.hairline)
+            };
             p.border_rect(
                 layer,
                 r.x,
@@ -205,7 +231,7 @@ pub fn paint_button<P: Canvas + ?Sized>(p: &mut P, layer: usize, r: Rect, btn: B
                 r.w,
                 r.h,
                 btn.radius,
-                1.0,
+                if btn.focused { 2.0 } else { 1.0 },
                 border,
                 pal.control,
             );
@@ -424,6 +450,16 @@ pub fn paint_input<P: Canvas + ?Sized>(p: &mut P, layer: usize, r: Rect, field: 
 // ---- 其他小元素 ------------------------------------------------------------
 
 pub fn paint_checkbox<P: Canvas + ?Sized>(p: &mut P, layer: usize, r: Rect, checked: bool) {
+    paint_checkbox_focus(p, layer, r, checked, false);
+}
+
+pub fn paint_checkbox_focus<P: Canvas + ?Sized>(
+    p: &mut P,
+    layer: usize,
+    r: Rect,
+    checked: bool,
+    focused: bool,
+) {
     let pal = *p.palette();
     p.border_rect(
         layer,
@@ -432,8 +468,8 @@ pub fn paint_checkbox<P: Canvas + ?Sized>(p: &mut P, layer: usize, r: Rect, chec
         r.w,
         r.h,
         4.0,
-        1.0,
-        pal.border,
+        if focused { 2.0 } else { 1.0 },
+        if focused { pal.accent } else { pal.border },
         if checked { pal.accent } else { pal.control },
     );
     if checked {
@@ -453,8 +489,28 @@ pub fn paint_checkbox<P: Canvas + ?Sized>(p: &mut P, layer: usize, r: Rect, chec
 
 /// 下拉选择框的只读外观。
 pub fn paint_select<P: Canvas + ?Sized>(p: &mut P, layer: usize, r: Rect, label: &str) {
+    paint_select_focus(p, layer, r, label, false);
+}
+
+pub fn paint_select_focus<P: Canvas + ?Sized>(
+    p: &mut P,
+    layer: usize,
+    r: Rect,
+    label: &str,
+    focused: bool,
+) {
     let pal = *p.palette();
-    p.border_rect(layer, r.x, r.y, r.w, r.h, 5.0, 1.0, pal.border, pal.control);
+    p.border_rect(
+        layer,
+        r.x,
+        r.y,
+        r.w,
+        r.h,
+        5.0,
+        if focused { 2.0 } else { 1.0 },
+        if focused { pal.accent } else { pal.border },
+        pal.control,
+    );
     let _ = p.text(
         layer,
         label,

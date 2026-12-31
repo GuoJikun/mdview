@@ -18,7 +18,13 @@ pub(super) fn paint_overlays(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mu
 
     // 确认框
     if let Some(confirm) = &s.confirm {
-        paint_confirm(p, confirm, &g, hits);
+        paint_confirm(
+            p,
+            confirm,
+            &g,
+            hits,
+            crate::accessibility::current_confirm_focus(s),
+        );
     }
 
     // Toast

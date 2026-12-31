@@ -9,10 +9,17 @@ use support::text::{clamp_char_boundary, next_char_boundary, prev_char_boundary}
 use winit::window::WindowId;
 
 /// 事件循环的自定义事件：Toast 定时器、新建窗口请求都经代理投递回主循环。
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(crate) enum AppEvent {
     ToastExpired { window: WindowId, token: u64 },
     NewWindow { initial_file: Option<PathBuf> },
+    AccessKit(accesskit_winit::Event),
+}
+
+impl From<accesskit_winit::Event> for AppEvent {
+    fn from(event: accesskit_winit::Event) -> Self {
+        Self::AccessKit(event)
+    }
 }
 
 /// 进程内全局递增的文档 id：多窗口下未命名文档的崩溃备份键依赖它保持唯一。

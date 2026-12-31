@@ -47,6 +47,8 @@ impl WindowApp {
             saved_recent,
             saved_window,
             backdrop_dark: None,
+            accesskit: None,
+            accesskit_dirty: true,
         }
     }
 
@@ -78,7 +80,8 @@ impl WindowApp {
                 window_state::MIN_WIDTH,
                 window_state::MIN_HEIGHT,
             ))
-            .with_decorations(false);
+            .with_decorations(false)
+            .with_visible(false);
         if let Some((x, y)) = app.state.window_pos {
             attrs = attrs.with_position(LogicalPosition::new(x, y));
         }
@@ -102,6 +105,14 @@ impl WindowApp {
             attrs = attrs.with_has_shadow(true).with_transparent(true);
         }
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
+        let ak_proxy = app
+            .state
+            .event_proxy
+            .clone()
+            .expect("event loop proxy missing before window creation");
+        let adapter =
+            accesskit_winit::Adapter::with_event_loop_proxy(event_loop, &window, ak_proxy);
+        app.accesskit = Some(adapter);
         window.set_ime_allowed(true);
         let scale = window.scale_factor() as f32;
         if let Some(theme) = window.theme() {
@@ -129,10 +140,130 @@ impl WindowApp {
         }
         let gpu = create_window_gpu(window.clone());
         app.gpu = Some(gpu);
-        app.window = Some(window);
+        app.window = Some(window.clone());
+        window.set_visible(true);
         app.needs_repaint = true;
         app.request_redraw();
         app
+    }
+
+    pub(crate) fn update_accessibility(&mut self) {
+        let Some(adapter) = self.accesskit.as_mut() else {
+            return;
+        };
+        let state = &self.state;
+        adapter.update_if_active(|| crate::accessibility::build_tree_update(state, &state.hits));
+        self.accesskit_dirty = false;
+    }
+
+    pub(crate) fn handle_accesskit_event(&mut self, event: accesskit_winit::WindowEvent) {
+        match event {
+            accesskit_winit::WindowEvent::InitialTreeRequested => {
+                self.accesskit_dirty = true;
+                self.invalidate();
+            }
+            accesskit_winit::WindowEvent::AccessibilityDeactivated => {}
+            accesskit_winit::WindowEvent::ActionRequested(request) => {
+                if let Some(action) =
+                    crate::accessibility::action_for_request(&self.state, &request)
+                {
+                    self.run_access_action(action);
+                }
+            }
+        }
+    }
+
+    fn run_access_action(&mut self, action: crate::accessibility::AccessAction) {
+        use crate::accessibility::AccessAction as A;
+        match action {
+            A::Minimize => {
+                if let Some(window) = &self.window {
+                    window.set_minimized(true);
+                }
+            }
+            A::Maximize => {
+                if let Some(window) = &self.window {
+                    window.set_maximized(!window.is_maximized());
+                }
+            }
+            A::CloseWindow => self.request_close(),
+            A::MenuButton(idx) => {
+                if let Some(menu) = crate::menu::MENU_ORDER.get(idx).copied() {
+                    if self.state.menu_open == Some(menu) {
+                        self.close_menu_state();
+                    } else {
+                        self.open_menu_with_focus(menu);
+                    }
+                }
+            }
+            A::MenuRow(idx) => {
+                let Some(menu) = self.state.menu_open else {
+                    return;
+                };
+                let items = crate::menu::menu_items(&self.state, menu);
+                let Some(item) = items.get(idx) else {
+                    return;
+                };
+                if let Some(kind) = item.sub {
+                    let subs = crate::menu::submenu_items(&self.state, kind);
+                    self.state.sub_open = Some(idx);
+                    self.state.sub_focus = subs.iter().position(|s| !s.action.is_empty());
+                    self.state.menu_focus = Some(idx);
+                } else if !item.action.is_empty() {
+                    let action = item.action.to_string();
+                    self.close_menu_state();
+                    self.run_action(&action);
+                }
+            }
+            A::SubRow(idx) => {
+                let Some(menu) = self.state.menu_open else {
+                    return;
+                };
+                let Some(parent) = self.state.sub_open else {
+                    return;
+                };
+                let Some(kind) = crate::menu::menu_items(&self.state, menu)
+                    .get(parent)
+                    .and_then(|item| item.sub)
+                else {
+                    return;
+                };
+                let subs = crate::menu::submenu_items(&self.state, kind);
+                if let Some(item) = subs.get(idx) {
+                    let action = item.action.clone();
+                    if !action.is_empty() {
+                        self.close_menu_state();
+                        self.run_action(&action);
+                    }
+                }
+            }
+            A::Dialog(name) => {
+                if name == "ok" {
+                    self.state.dialog = None;
+                } else if name == "reset" {
+                    self.state.prefs = Prefs::default();
+                } else {
+                    self.dialog_button(&name);
+                }
+            }
+            A::Confirm(name) => self.handle_confirm(&name),
+            A::Tab(idx) => self.state.switch_doc(idx),
+            A::Outline(idx) => {
+                self.state.outline_active = idx;
+                if let Some(y) = self
+                    .state
+                    .layout
+                    .as_ref()
+                    .and_then(|l| l.outline.get(idx))
+                    .map(|h| h.y)
+                {
+                    let max = self.state.max_scroll();
+                    self.state.doc_mut().scroll_y = (y - 80.0).clamp(0.0, max);
+                }
+            }
+        }
+        self.invalidate();
+        self.accesskit_dirty = true;
     }
 
     /// 把本窗口相对上次快照改过的共享偏好字段覆盖到最新磁盘配置上。
@@ -359,10 +490,14 @@ impl WindowApp {
             self.state.hits = hits;
             self.scene_cache = Some(scene);
             self.needs_repaint = false;
+            self.accesskit_dirty = true;
             true
         } else {
             false
         };
+        if self.accesskit_dirty || rebuilt {
+            self.update_accessibility();
+        }
         let Some(scene) = self.scene_cache.as_ref() else {
             return;
         };

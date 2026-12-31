@@ -1,16 +1,270 @@
 use super::*;
 
 impl WindowApp {
-    pub(crate) fn handle_key(&mut self, ev: &KeyEvent) {
-        if self.state.confirm.is_some() {
-            if ev.logical_key == Key::Named(NamedKey::Escape) {
-                self.state.confirm = None;
+    pub(crate) fn close_menu_state(&mut self) {
+        self.state.menu_open = None;
+        self.state.sub_open = None;
+        self.state.menu_focus = None;
+        self.state.sub_focus = None;
+    }
+
+    pub(crate) fn open_menu_with_focus(&mut self, menu: crate::menu::MenuId) {
+        self.state.menu_open = Some(menu);
+        self.state.sub_open = None;
+        self.state.sub_focus = None;
+        let items = crate::menu::menu_items(&self.state, menu);
+        self.state.menu_focus = items
+            .iter()
+            .position(|it| !it.sep && (it.sub.is_some() || !it.action.is_empty()));
+    }
+
+    fn menu_focus_positions(&self) -> Vec<usize> {
+        let Some(menu) = self.state.menu_open else {
+            return Vec::new();
+        };
+        crate::menu::menu_items(&self.state, menu)
+            .iter()
+            .enumerate()
+            .filter(|(_, it)| !it.sep && (it.sub.is_some() || !it.action.is_empty()))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    fn submenu_focus_positions(&self) -> Vec<usize> {
+        let Some(menu) = self.state.menu_open else {
+            return Vec::new();
+        };
+        let Some(parent) = self.state.sub_open else {
+            return Vec::new();
+        };
+        let items = crate::menu::menu_items(&self.state, menu);
+        let Some(kind) = items.get(parent).and_then(|it| it.sub) else {
+            return Vec::new();
+        };
+        crate::menu::submenu_items(&self.state, kind)
+            .iter()
+            .enumerate()
+            .filter(|(_, it)| !it.action.is_empty())
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    pub(crate) fn move_menu_focus(&mut self, delta: isize) {
+        if self.state.sub_open.is_some() {
+            let positions = self.submenu_focus_positions();
+            if positions.is_empty() {
+                self.state.sub_focus = None;
+                return;
+            }
+            let current = self
+                .state
+                .sub_focus
+                .and_then(|cur| positions.iter().position(|p| *p == cur))
+                .unwrap_or(usize::MAX);
+            let index = if current == usize::MAX {
+                if delta >= 0 { 0 } else { positions.len() - 1 }
+            } else {
+                (current as isize + delta).rem_euclid(positions.len() as isize) as usize
+            };
+            self.state.sub_focus = positions.get(index).copied();
+        } else {
+            let positions = self.menu_focus_positions();
+            if positions.is_empty() {
+                self.state.menu_focus = None;
+                return;
+            }
+            let current = self
+                .state
+                .menu_focus
+                .and_then(|cur| positions.iter().position(|p| *p == cur))
+                .unwrap_or(usize::MAX);
+            let index = if current == usize::MAX {
+                if delta >= 0 { 0 } else { positions.len() - 1 }
+            } else {
+                (current as isize + delta).rem_euclid(positions.len() as isize) as usize
+            };
+            self.state.menu_focus = positions.get(index).copied();
+        }
+    }
+
+    fn open_focused_submenu(&mut self) -> bool {
+        let Some(menu) = self.state.menu_open else {
+            return false;
+        };
+        let Some(idx) = self.state.menu_focus else {
+            return false;
+        };
+        let items = crate::menu::menu_items(&self.state, menu);
+        let Some(kind) = items.get(idx).and_then(|it| it.sub) else {
+            return false;
+        };
+        let subs = crate::menu::submenu_items(&self.state, kind);
+        self.state.sub_open = Some(idx);
+        self.state.sub_focus = subs.iter().position(|it| !it.action.is_empty());
+        true
+    }
+
+    pub(crate) fn activate_menu_focus(&mut self) {
+        if self.state.sub_open.is_some() {
+            let Some(menu) = self.state.menu_open else {
+                return;
+            };
+            let Some(parent) = self.state.sub_open else {
+                return;
+            };
+            let items = crate::menu::menu_items(&self.state, menu);
+            let Some(kind) = items.get(parent).and_then(|it| it.sub) else {
+                return;
+            };
+            let subs = crate::menu::submenu_items(&self.state, kind);
+            let Some(idx) = self.state.sub_focus else {
+                return;
+            };
+            if let Some(item) = subs.get(idx) {
+                let action = item.action.clone();
+                if !action.is_empty() {
+                    self.close_menu_state();
+                    self.run_action(&action);
+                }
             }
             return;
         }
-        if self.state.dialog.is_some() {
-            if ev.logical_key == Key::Named(NamedKey::Escape) {
-                self.state.dialog = None;
+        let Some(menu) = self.state.menu_open else {
+            return;
+        };
+        let Some(idx) = self.state.menu_focus else {
+            return;
+        };
+        let items = crate::menu::menu_items(&self.state, menu);
+        let Some(item) = items.get(idx) else {
+            return;
+        };
+        if item.sub.is_some() {
+            self.open_focused_submenu();
+        } else if !item.action.is_empty() {
+            let action = item.action.to_string();
+            self.close_menu_state();
+            self.run_action(&action);
+        }
+    }
+
+    fn switch_menu(&mut self, delta: isize) {
+        let Some(menu) = self.state.menu_open else {
+            return;
+        };
+        let order = crate::menu::MENU_ORDER;
+        let current = order.iter().position(|m| *m == menu).unwrap_or(0) as isize;
+        let next = (current + delta).rem_euclid(order.len() as isize) as usize;
+        self.open_menu_with_focus(order[next]);
+    }
+
+    pub(crate) fn handle_key(&mut self, ev: &KeyEvent) {
+        let shift = self.modifiers.shift_key();
+        if self.state.confirm.is_some() {
+            let Some(confirm) = self.state.confirm.clone() else {
+                return;
+            };
+            let ids = crate::accessibility::confirm_button_ids(&confirm);
+            let len = ids.len();
+            match &ev.logical_key {
+                Key::Named(NamedKey::Escape) => self.state.confirm = None,
+                Key::Named(NamedKey::Tab) => {
+                    self.state.confirm_focus = crate::accessibility::cycle_focus(
+                        len,
+                        self.state.confirm_focus.min(len.saturating_sub(1)),
+                        shift,
+                    );
+                }
+                Key::Named(NamedKey::ArrowLeft) => {
+                    self.state.confirm_focus = crate::accessibility::cycle_focus(
+                        len,
+                        self.state.confirm_focus.min(len.saturating_sub(1)),
+                        true,
+                    );
+                }
+                Key::Named(NamedKey::ArrowRight) => {
+                    self.state.confirm_focus = crate::accessibility::cycle_focus(
+                        len,
+                        self.state.confirm_focus.min(len.saturating_sub(1)),
+                        false,
+                    );
+                }
+                Key::Named(NamedKey::Enter) | Key::Named(NamedKey::Space) => {
+                    let idx = self.state.confirm_focus.min(len.saturating_sub(1));
+                    if let Some(name) = ids.get(idx) {
+                        self.handle_confirm(name);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+        if let Some(kind) = self.state.dialog {
+            let ids = crate::accessibility::dialog_focus_ids(kind);
+            let len = ids.len();
+            match &ev.logical_key {
+                Key::Named(NamedKey::Escape) => self.state.dialog = None,
+                Key::Named(NamedKey::Tab) => {
+                    self.state.dialog_focus = crate::accessibility::cycle_focus(
+                        len,
+                        self.state.dialog_focus.min(len.saturating_sub(1)),
+                        shift,
+                    );
+                }
+                Key::Named(NamedKey::ArrowLeft) => {
+                    self.state.dialog_focus = crate::accessibility::cycle_focus(
+                        len,
+                        self.state.dialog_focus.min(len.saturating_sub(1)),
+                        true,
+                    );
+                }
+                Key::Named(NamedKey::ArrowRight) => {
+                    self.state.dialog_focus = crate::accessibility::cycle_focus(
+                        len,
+                        self.state.dialog_focus.min(len.saturating_sub(1)),
+                        false,
+                    );
+                }
+                Key::Named(NamedKey::Enter) | Key::Named(NamedKey::Space) => {
+                    let idx = self.state.dialog_focus.min(len.saturating_sub(1));
+                    if let Some(name) = ids.get(idx).copied() {
+                        match name {
+                            "ok" => self.state.dialog = None,
+                            "reset" => self.state.prefs = Prefs::default(),
+                            other => self.dialog_button(other),
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+        if self.state.menu_open.is_some() {
+            match &ev.logical_key {
+                Key::Named(NamedKey::Escape) => self.close_menu_state(),
+                Key::Named(NamedKey::ArrowDown) | Key::Named(NamedKey::Tab) if !shift => {
+                    self.move_menu_focus(1);
+                }
+                Key::Named(NamedKey::ArrowUp) | Key::Named(NamedKey::Tab) if shift => {
+                    self.move_menu_focus(-1);
+                }
+                Key::Named(NamedKey::ArrowRight) => {
+                    if !self.open_focused_submenu() {
+                        self.switch_menu(1);
+                    }
+                }
+                Key::Named(NamedKey::ArrowLeft) => {
+                    if self.state.sub_open.is_some() {
+                        self.state.sub_open = None;
+                        self.state.sub_focus = None;
+                    } else {
+                        self.switch_menu(-1);
+                    }
+                }
+                Key::Named(NamedKey::Enter) | Key::Named(NamedKey::Space) => {
+                    self.activate_menu_focus();
+                }
+                _ => {}
             }
             return;
         }
@@ -42,8 +296,11 @@ impl WindowApp {
             self.run_action("shortcuts");
             return;
         }
+        if ev.logical_key == Key::Named(NamedKey::F10) {
+            self.open_menu_with_focus(crate::menu::MENU_ORDER[0]);
+            return;
+        }
         let ctrl = self.modifiers.control_key() || self.modifiers.super_key();
-        let shift = self.modifiers.shift_key();
         let alt = self.modifiers.alt_key();
         let key = &ev.logical_key;
         let vertical = matches!(
@@ -122,8 +379,7 @@ impl WindowApp {
             } else if self.state.find_open {
                 self.state.close_find();
             } else {
-                self.state.menu_open = None;
-                self.state.sub_open = None;
+                self.close_menu_state();
             }
             return;
         }

@@ -1,7 +1,21 @@
 use super::*;
 
-fn paint_step_button(p: &mut Painter<'_>, layer: usize, r: Rect, glyph: &str, size: f32) {
-    paint_button(p, layer, r, Button::secondary(glyph, 5.0).font_size(size));
+fn paint_step_button(
+    p: &mut Painter<'_>,
+    layer: usize,
+    r: Rect,
+    glyph: &str,
+    size: f32,
+    focused: bool,
+) {
+    paint_button(
+        p,
+        layer,
+        r,
+        Button::secondary(glyph, 5.0)
+            .font_size(size)
+            .focused(focused),
+    );
 }
 
 pub(super) fn paint_contents(
@@ -13,6 +27,8 @@ pub(super) fn paint_contents(
     h: f32,
     hits: &mut UiHits,
 ) {
+    let focus = crate::accessibility::current_dialog_focus(s);
+    let is_focus = |name: &str| focus == Some(name);
     let mut col = Column::new(x + 16.0, y + 58.0, w - 32.0, 0.0);
     let label = |p: &mut Painter<'_>, ry: f32, text: &str| {
         let _ = p.text(
@@ -37,7 +53,7 @@ pub(super) fn paint_contents(
         FontKind::Serif => "衬线（宋体类）",
         FontKind::Mono => "等宽",
     };
-    paint_select(p, LAYER_MODAL, font_r, font_label);
+    paint_select_focus(p, LAYER_MODAL, font_r, font_label, is_focus("font"));
     hits.dialog_buttons.push(("font".into(), font_r));
 
     // 字号
@@ -46,8 +62,8 @@ pub(super) fn paint_contents(
     label(p, ry, "字号");
     let minus = Rect::new(x + 102.0, ry, 26.0, 26.0);
     let plus = Rect::new(x + w - 42.0, ry, 26.0, 26.0);
-    paint_step_button(p, LAYER_MODAL, minus, "−", 13.0);
-    paint_step_button(p, LAYER_MODAL, plus, "+", 14.0);
+    paint_step_button(p, LAYER_MODAL, minus, "−", 13.0, is_focus("size-dec"));
+    paint_step_button(p, LAYER_MODAL, plus, "+", 14.0, is_focus("size-inc"));
     paint_range(
         p,
         LAYER_MODAL,
@@ -73,8 +89,8 @@ pub(super) fn paint_contents(
     label(p, ry, "正文宽度");
     let minus2 = Rect::new(x + 102.0, ry, 26.0, 26.0);
     let plus2 = Rect::new(x + w - 42.0, ry, 26.0, 26.0);
-    paint_step_button(p, LAYER_MODAL, minus2, "−", 13.0);
-    paint_step_button(p, LAYER_MODAL, plus2, "+", 14.0);
+    paint_step_button(p, LAYER_MODAL, minus2, "−", 13.0, is_focus("width-dec"));
+    paint_step_button(p, LAYER_MODAL, plus2, "+", 14.0, is_focus("width-inc"));
     let width_ratio = ((s.prefs.width - 520.0) / 580.0).clamp(0.0, 1.0);
     paint_range(
         p,
@@ -99,11 +115,12 @@ pub(super) fn paint_contents(
     let row = col.place(36.0);
     let ry = row.y;
     label(p, ry, "自动保存");
-    paint_checkbox(
+    paint_checkbox_focus(
         p,
         LAYER_MODAL,
         Rect::new(x + 102.0, ry, 20.0, 20.0),
         s.prefs.autosave,
+        is_focus("autosave"),
     );
     let _ = p.text(
         LAYER_MODAL,
@@ -126,8 +143,8 @@ pub(super) fn paint_contents(
     label(p, ry, "Tab 宽度");
     let tab_minus = Rect::new(x + 102.0, ry, 26.0, 26.0);
     let tab_plus = Rect::new(x + w - 42.0, ry, 26.0, 26.0);
-    paint_step_button(p, LAYER_MODAL, tab_minus, "−", 13.0);
-    paint_step_button(p, LAYER_MODAL, tab_plus, "+", 14.0);
+    paint_step_button(p, LAYER_MODAL, tab_minus, "−", 13.0, is_focus("tab-dec"));
+    paint_step_button(p, LAYER_MODAL, tab_plus, "+", 14.0, is_focus("tab-inc"));
     let _ = p.text(
         LAYER_MODAL,
         &format!("{} 空格", s.prefs.tab_width),
@@ -146,7 +163,13 @@ pub(super) fn paint_contents(
     let ry = row.y;
     label(p, ry, "启动视图");
     let startup_r = Rect::new(x + 102.0, ry, w - 118.0, 26.0);
-    paint_select(p, LAYER_MODAL, startup_r, mode_label(s.prefs.startup_view));
+    paint_select_focus(
+        p,
+        LAYER_MODAL,
+        startup_r,
+        mode_label(s.prefs.startup_view),
+        is_focus("startup-view"),
+    );
     hits.dialog_buttons.push(("startup-view".into(), startup_r));
 
     let _ = p.text(
@@ -164,6 +187,16 @@ pub(super) fn paint_contents(
     let reset = Rect::new(x + w - 152.0, y + h - 44.0, 64.0, 28.0);
     hits.dialog.ok = ok;
     hits.dialog.reset = reset;
-    paint_button(p, LAYER_MODAL, ok, Button::primary("完成", 6.0));
-    paint_button(p, LAYER_MODAL, reset, Button::secondary("恢复默认", 6.0));
+    paint_button(
+        p,
+        LAYER_MODAL,
+        ok,
+        Button::primary("完成", 6.0).focused(is_focus("ok")),
+    );
+    paint_button(
+        p,
+        LAYER_MODAL,
+        reset,
+        Button::secondary("恢复默认", 6.0).focused(is_focus("reset")),
+    );
 }

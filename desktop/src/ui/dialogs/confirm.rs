@@ -1,10 +1,17 @@
 use super::*;
 
-pub(crate) fn paint_confirm(p: &mut Painter<'_>, c: &ConfirmState, g: &Geom, hits: &mut UiHits) {
+pub(crate) fn paint_confirm(
+    p: &mut Painter<'_>,
+    c: &ConfirmState,
+    g: &Geom,
+    hits: &mut UiHits,
+    focused: Option<&str>,
+) {
     paint_backdrop(p, LAYER_MODAL, g.w, g.h);
     let layout = Dialog::centered(g.w, g.h, 460.0, 184.0);
     let card = layout.card;
     let (x, y, w) = (card.x, card.y, card.w);
+    hits.dialog.card = card;
     let div = Div::new(10.0, p.pal.tile_border, p.pal.control).shadow(
         -6.0,
         10.0,
@@ -44,14 +51,21 @@ pub(crate) fn paint_confirm(p: &mut Painter<'_>, c: &ConfirmState, g: &Geom, hit
         p,
         LAYER_MODAL,
         pr,
-        Button::primary(primary, 6.0).weight(Weight::MEDIUM),
+        Button::primary(primary, 6.0)
+            .weight(Weight::MEDIUM)
+            .focused(focused == Some("confirm-primary")),
     );
     hits.confirm_buttons.push(("confirm-primary".into(), pr));
     if let Some(sec) = secondary {
         let sw = (p.measure(sec, 12.0, Weight::NORMAL, Family::SansSerif) + 28.0).max(64.0);
         rx -= 10.0 + sw;
         let sr = Rect::new(rx, by, sw, 28.0);
-        paint_button(p, LAYER_MODAL, sr, Button::secondary(sec, 6.0));
+        paint_button(
+            p,
+            LAYER_MODAL,
+            sr,
+            Button::secondary(sec, 6.0).focused(focused == Some("confirm-secondary")),
+        );
         hits.confirm_buttons.push(("confirm-secondary".into(), sr));
     }
     if cancel {
@@ -59,7 +73,12 @@ pub(crate) fn paint_confirm(p: &mut Painter<'_>, c: &ConfirmState, g: &Geom, hit
         let cw = (p.measure(label, 12.0, Weight::NORMAL, Family::SansSerif) + 28.0).max(64.0);
         rx -= 10.0 + cw;
         let cr = Rect::new(rx, by, cw, 28.0);
-        paint_button(p, LAYER_MODAL, cr, Button::secondary(label, 6.0));
+        paint_button(
+            p,
+            LAYER_MODAL,
+            cr,
+            Button::secondary(label, 6.0).focused(focused == Some("confirm-cancel")),
+        );
         hits.confirm_buttons.push(("confirm-cancel".into(), cr));
     }
 }

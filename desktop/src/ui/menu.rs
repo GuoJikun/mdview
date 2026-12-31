@@ -35,7 +35,9 @@ pub(crate) fn paint_menu(p: &mut Painter<'_>, s: &State, menu: MenuId, hits: &mu
             continue;
         }
         let is_sub_active = it.sub.is_some() && s.sub_open == Some(idx);
-        if is_sub_active {
+        let is_focused = s.menu_focus == Some(idx);
+        let is_active = is_sub_active || is_focused;
+        if is_active {
             p.rrect(
                 LAYER_POPUP,
                 mx + 4.0,
@@ -43,11 +45,17 @@ pub(crate) fn paint_menu(p: &mut Painter<'_>, s: &State, menu: MenuId, hits: &mu
                 width - 8.0,
                 26.0,
                 4.0,
-                p.pal.accent,
+                if is_sub_active {
+                    p.pal.accent
+                } else {
+                    p.pal.accent_soft
+                },
             );
         }
         let fg = if is_sub_active {
             white()
+        } else if is_focused {
+            p.pal.accent
         } else if it.danger {
             p.pal.danger
         } else {
@@ -61,7 +69,11 @@ pub(crate) fn paint_menu(p: &mut Painter<'_>, s: &State, menu: MenuId, hits: &mu
                 y + 13.0,
                 9.0,
                 Weight::NORMAL,
-                if is_sub_active { white() } else { p.pal.text2 },
+                if is_sub_active || is_focused {
+                    if is_sub_active { white() } else { p.pal.accent }
+                } else {
+                    p.pal.text2
+                },
                 Family::SansSerif,
                 None,
             );
@@ -128,48 +140,7 @@ pub(crate) fn paint_menu(p: &mut Painter<'_>, s: &State, menu: MenuId, hits: &mu
                         .sum::<f32>()
                     - 4.0;
                 let sx = mx + 255.0;
-                let sub_items: Vec<(String, String, bool, bool)> = match kind {
-                    SubKind::Recent => {
-                        if s.recent.is_empty() {
-                            vec![("（暂无）".into(), String::new(), false, false)]
-                        } else {
-                            let mut v: Vec<(String, String, bool, bool)> = s
-                                .recent
-                                .iter()
-                                .enumerate()
-                                .map(|(i, path)| {
-                                    let name = path
-                                        .file_name()
-                                        .map(|n| n.to_string_lossy().into_owned())
-                                        .unwrap_or_else(|| path.display().to_string());
-                                    (name, format!("recent:{i}"), false, false)
-                                })
-                                .collect();
-                            v.push(("清除记录".into(), "recent-clear".into(), false, true));
-                            v
-                        }
-                    }
-                    SubKind::Theme => vec![
-                        (
-                            "跟随系统".into(),
-                            "theme-system".into(),
-                            s.theme == ThemeMode::System,
-                            false,
-                        ),
-                        (
-                            "亮色".into(),
-                            "theme-light".into(),
-                            s.theme == ThemeMode::Light,
-                            false,
-                        ),
-                        (
-                            "暗色".into(),
-                            "theme-dark".into(),
-                            s.theme == ThemeMode::Dark,
-                            false,
-                        ),
-                    ],
-                };
+                let sub_items = submenu_items(s, kind);
                 let has_sep = kind == SubKind::Recent && !s.recent.is_empty();
                 let sub_h = 8.0 + sub_items.len() as f32 * 26.0 + if has_sep { 9.0 } else { 0.0 };
                 let submenu = Rect::new(sx, sub_y, 184.0, sub_h);
@@ -184,13 +155,27 @@ pub(crate) fn paint_menu(p: &mut Painter<'_>, s: &State, menu: MenuId, hits: &mu
                 paint_div(p, LAYER_POPUP, submenu, &sub_div);
                 hits.submenu = submenu;
                 let mut sy = sub_y + 4.0;
-                for (i, (label, action, checked, sep_before)) in sub_items.into_iter().enumerate() {
-                    if has_sep && kind == SubKind::Recent && i == sub_items_len_recent(s) - 1 {
+                for (i, item) in sub_items.iter().enumerate() {
+                    if item.sep_before
+                        && kind == SubKind::Recent
+                        && i == sub_items_len_recent(s) - 1
+                    {
                         p.rect(LAYER_POPUP, sx + 22.0, sy + 4.0, 154.0, 1.0, p.pal.hairline);
                         sy += 9.0;
                     }
-                    let _ = sep_before;
-                    if checked {
+                    let focused = s.sub_focus == Some(i) && !item.action.is_empty();
+                    if focused {
+                        p.rrect(
+                            LAYER_POPUP,
+                            sx + 4.0,
+                            sy,
+                            176.0,
+                            26.0,
+                            4.0,
+                            p.pal.accent_soft,
+                        );
+                    }
+                    if item.checked {
                         let _ = p.text_center_y(
                             LAYER_POPUP,
                             "●",
@@ -198,23 +183,23 @@ pub(crate) fn paint_menu(p: &mut Painter<'_>, s: &State, menu: MenuId, hits: &mu
                             sy + 13.0,
                             9.0,
                             Weight::NORMAL,
-                            p.pal.text2,
+                            if focused { p.pal.accent } else { p.pal.text2 },
                             Family::SansSerif,
                             None,
                         );
                     }
                     let _ = p.text_center_y(
                         LAYER_POPUP,
-                        &label,
+                        &item.label,
                         sx + 30.0,
                         sy + 13.0,
                         14.0,
                         Weight::NORMAL,
-                        p.pal.text,
+                        if focused { p.pal.accent } else { p.pal.text },
                         Family::SansSerif,
                         Some([sx, sy, 184.0, 26.0]),
                     );
-                    if action.is_empty() {
+                    if item.action.is_empty() {
                         // 不可点击的占位
                         hits.submenu_rows.push(MenuRowHit {
                             rect: Rect::new(sx + 4.0, sy, 176.0, 26.0),
@@ -227,7 +212,7 @@ pub(crate) fn paint_menu(p: &mut Painter<'_>, s: &State, menu: MenuId, hits: &mu
                     }
                     hits.submenu_rows.push(MenuRowHit {
                         rect: Rect::new(sx + 4.0, sy, 176.0, 26.0),
-                        action: action.clone(),
+                        action: item.action.clone(),
                         sub: None,
                         idx: i,
                     });

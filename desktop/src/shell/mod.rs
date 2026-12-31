@@ -57,6 +57,8 @@ struct WindowApp {
     /// 上次成功/尝试把底材切换到哪套明暗；`None` 表示尚未应用。主题或系统
     /// 明暗变化时据此重新调用系统底材接口。
     pub(crate) backdrop_dark: Option<bool>,
+    pub(crate) accesskit: Option<accesskit_winit::Adapter>,
+    pub(crate) accesskit_dirty: bool,
 }
 
 struct App {
@@ -241,6 +243,12 @@ impl ApplicationHandler<AppEvent> for App {
             }
             AppEvent::NewWindow { initial_file } => {
                 self.spawn_window(event_loop, initial_file, false);
+            }
+            AppEvent::AccessKit(event) => {
+                let window_id = event.window_id;
+                if let Some(app) = self.windows.get_mut(&window_id) {
+                    app.handle_accesskit_event(event.window_event);
+                }
             }
         }
     }

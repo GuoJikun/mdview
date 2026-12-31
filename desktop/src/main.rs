@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod accessibility;
 mod backdrop;
 mod doc;
 mod edit;

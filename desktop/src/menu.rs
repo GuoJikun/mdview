@@ -75,6 +75,74 @@ pub(crate) const SEP: MenuItem = MenuItem {
     sep: true,
 };
 
+#[derive(Clone, Debug)]
+pub(crate) struct SubMenuItem {
+    pub(crate) label: String,
+    pub(crate) action: String,
+    pub(crate) checked: bool,
+    pub(crate) sep_before: bool,
+}
+
+pub(crate) fn submenu_items(s: &State, kind: SubKind) -> Vec<SubMenuItem> {
+    match kind {
+        SubKind::Recent => {
+            if s.recent.is_empty() {
+                vec![SubMenuItem {
+                    label: "（暂无）".into(),
+                    action: String::new(),
+                    checked: false,
+                    sep_before: false,
+                }]
+            } else {
+                let mut items: Vec<SubMenuItem> = s
+                    .recent
+                    .iter()
+                    .enumerate()
+                    .map(|(i, path)| {
+                        let name = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| path.display().to_string());
+                        SubMenuItem {
+                            label: name,
+                            action: format!("recent:{i}"),
+                            checked: false,
+                            sep_before: false,
+                        }
+                    })
+                    .collect();
+                items.push(SubMenuItem {
+                    label: "清除记录".into(),
+                    action: "recent-clear".into(),
+                    checked: false,
+                    sep_before: true,
+                });
+                items
+            }
+        }
+        SubKind::Theme => vec![
+            SubMenuItem {
+                label: "跟随系统".into(),
+                action: "theme-system".into(),
+                checked: s.theme == ThemeMode::System,
+                sep_before: false,
+            },
+            SubMenuItem {
+                label: "亮色".into(),
+                action: "theme-light".into(),
+                checked: s.theme == ThemeMode::Light,
+                sep_before: false,
+            },
+            SubMenuItem {
+                label: "暗色".into(),
+                action: "theme-dark".into(),
+                checked: s.theme == ThemeMode::Dark,
+                sep_before: false,
+            },
+        ],
+    }
+}
+
 pub(crate) fn menu_items(s: &State, menu: MenuId) -> Vec<MenuItem> {
     match menu {
         MenuId::File => vec![

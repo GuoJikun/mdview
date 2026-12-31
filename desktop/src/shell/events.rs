@@ -61,8 +61,7 @@ impl WindowApp {
                 if r.rect.hit(p) {
                     if !r.action.is_empty() {
                         let a = r.action.clone();
-                        self.state.menu_open = None;
-                        self.state.sub_open = None;
+                        self.close_menu_state();
                         self.run_action(&a);
                     }
                     return;
@@ -70,8 +69,10 @@ impl WindowApp {
             }
             for r in &hits.menu_rows {
                 if r.rect.hit(p) {
+                    let idx = r.idx;
                     if let Some(_) = r.sub {
-                        let idx = r.idx;
+                        self.state.menu_focus = Some(idx);
+                        self.state.sub_focus = None;
                         self.state.sub_open = if self.state.sub_open == Some(idx) {
                             None
                         } else {
@@ -79,8 +80,7 @@ impl WindowApp {
                         };
                     } else if !r.action.is_empty() {
                         let a = r.action.clone();
-                        self.state.menu_open = None;
-                        self.state.sub_open = None;
+                        self.close_menu_state();
                         self.run_action(&a);
                     }
                     return;
@@ -88,8 +88,7 @@ impl WindowApp {
             }
             let on_menu_button = hits.menu_buttons.iter().any(|(_, r)| r.hit(p));
             if !hits.menu_popup.hit(p) && !hits.submenu.hit(p) && !on_menu_button {
-                self.state.menu_open = None;
-                self.state.sub_open = None;
+                self.close_menu_state();
                 return;
             }
         }
@@ -109,11 +108,13 @@ impl WindowApp {
         for (menu, r) in self.state.hits.menu_buttons.clone() {
             if r.hit(p) {
                 if self.state.menu_open == Some(menu) {
-                    self.state.menu_open = None;
+                    self.close_menu_state();
                 } else {
                     self.state.menu_open = Some(menu);
+                    self.state.sub_open = None;
+                    self.state.menu_focus = None;
+                    self.state.sub_focus = None;
                 }
-                self.state.sub_open = None;
                 self.state.find_menu_open = false;
                 return;
             }
@@ -527,6 +528,9 @@ impl WindowApp {
         let Some(window) = self.window.clone() else {
             return;
         };
+        if let Some(adapter) = self.accesskit.as_mut() {
+            adapter.process_event(&window, &event);
+        }
         match event {
             WindowEvent::CloseRequested => self.request_close(),
             WindowEvent::Resized(size) => {

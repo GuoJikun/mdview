@@ -2,6 +2,7 @@ use super::*;
 
 pub(super) fn paint_contents(
     p: &mut Painter<'_>,
+    s: &State,
     x: f32,
     y: f32,
     w: f32,
@@ -70,5 +71,11 @@ pub(super) fn paint_contents(
     );
     let ok = Rect::new(x + w - 76.0, y + h - 44.0, 60.0, 28.0);
     hits.dialog.ok = ok;
-    paint_button(p, LAYER_MODAL, ok, Button::primary("关闭", 6.0));
+    let focused = crate::accessibility::current_dialog_focus(s) == Some("ok");
+    paint_button(
+        p,
+        LAYER_MODAL,
+        ok,
+        Button::primary("关闭", 6.0).focused(focused),
+    );
 }

@@ -44,7 +44,7 @@ pub(crate) fn paint_dialog(
     );
     match kind {
         DialogKind::Settings => settings::paint_contents(p, s, x, y, w, h, hits),
-        DialogKind::Shortcuts => shortcuts::paint_contents(p, x, y, w, h, hits),
-        DialogKind::About => about::paint_contents(p, x, y, w, h, hits),
+        DialogKind::Shortcuts => shortcuts::paint_contents(p, s, x, y, w, h, hits),
+        DialogKind::About => about::paint_contents(p, s, x, y, w, h, hits),
     }
 }
