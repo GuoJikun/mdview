@@ -33,6 +33,8 @@ pub(crate) struct State {
     pub(crate) system_dark: bool,
     /// 当前窗口是否成功挂上原生半透明底材（Mica / vibrancy）。
     pub(crate) native_backdrop: bool,
+    /// 当前悬停的标题栏窗口按钮（关闭 / 最大化 / 最小化）。
+    pub(crate) hover_title: Option<TitleButton>,
     pub(crate) prefs: Prefs,
     pub(crate) menu_open: Option<MenuId>,
     pub(crate) sub_open: Option<usize>,
@@ -90,6 +92,7 @@ impl State {
             theme: ThemeMode::System,
             system_dark: false,
             native_backdrop: false,
+            hover_title: None,
             prefs: Prefs::default(),
             menu_open: None,
             sub_open: None,

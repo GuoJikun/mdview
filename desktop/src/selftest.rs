@@ -865,6 +865,29 @@ pub(crate) fn run_selftest() -> Result<(), String> {
         {
             return Err("surface alpha mode selection wrong".into());
         }
+        // 标题栏按钮悬停：关闭按钮画系统红底，最小化 / 最大化画主题弱高亮。
+        st.hover_title = Some(TitleButton::Close);
+        let (hover_scene, _) = paint_scene(&st, &mut gpu.font_system);
+        let red = crate::theme::hex(0xc42b1c);
+        let has_close_hover = hover_scene.layers[LAYER_BASE].shapes.iter().any(|shape| {
+            (shape.color[0] - red.r).abs() < 0.001
+                && (shape.color[1] - red.g).abs() < 0.001
+                && (shape.color[2] - red.b).abs() < 0.001
+                && (shape.color[3] - 1.0).abs() < 0.001
+        });
+        if !has_close_hover {
+            return Err("titlebar close hover background missing".into());
+        }
+        st.hover_title = Some(TitleButton::Min);
+        let (min_scene, _) = paint_scene(&st, &mut gpu.font_system);
+        let hover_alpha = crate::theme::Palette::new(false).hover.a;
+        let has_min_hover = min_scene.layers[LAYER_BASE].shapes.iter().any(|shape| {
+            (shape.color[3] - hover_alpha).abs() < 0.001
+                && shape.rect[0] == (st.window_size.0 - 138.0) * st.scale
+        });
+        if !has_min_hover {
+            return Err("titlebar min hover background missing".into());
+        }
     }
     persist::set_config_dir(None);
     let _ = std::fs::remove_dir_all(&tmp);

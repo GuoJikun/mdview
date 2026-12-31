@@ -65,22 +65,38 @@ pub(super) fn paint_titlebar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mu
     let min_r = Rect::new(ctl_x, ctl_y, 46.0, TITLE_H);
     let max_r = Rect::new(ctl_x + 46.0, ctl_y, 46.0, TITLE_H);
     let close_r = Rect::new(ctl_x + 92.0, ctl_y, 46.0, TITLE_H);
+    // 悬停底色：最小化 / 最大化用主题弱高亮，关闭用系统红底白叉。
+    if s.hover_title == Some(TitleButton::Min) {
+        p.rect(LAYER_BASE, min_r.x, min_r.y, min_r.w, min_r.h, p.pal.hover);
+    }
+    if s.hover_title == Some(TitleButton::Max) {
+        p.rect(LAYER_BASE, max_r.x, max_r.y, max_r.w, max_r.h, p.pal.hover);
+    }
+    let close_hover = s.hover_title == Some(TitleButton::Close);
+    if close_hover {
+        p.rect(
+            LAYER_BASE,
+            close_r.x,
+            close_r.y,
+            close_r.w,
+            close_r.h,
+            p.pal.tb_close_hover,
+        );
+    }
     p.rrect(LAYER_BASE, min_r.x + 16.0, 15.0, 13.0, 1.4, 0.7, p.pal.text);
-    p.border_rect(
-        LAYER_BASE,
-        max_r.x + 16.0,
-        8.5,
-        13.0,
-        13.0,
-        0.0,
-        1.2,
-        p.pal.text,
-        p.pal.chrome,
-    );
+    // 最大化图标用四条细线画成空心方框，悬停底色不会被内部填充盖掉。
+    let mx = max_r.x + 16.0;
+    let my = 8.5;
+    let mw = 13.0;
+    let bw = 1.2;
+    p.rect(LAYER_BASE, mx, my, mw, bw, p.pal.text);
+    p.rect(LAYER_BASE, mx, my + mw - bw, mw, bw, p.pal.text);
+    p.rect(LAYER_BASE, mx, my, bw, mw, p.pal.text);
+    p.rect(LAYER_BASE, mx + mw - bw, my, bw, mw, p.pal.text);
     // close X：与最小化 / 最大化同尺寸的 13×13 线条图标，不再用字号偏大的文字字形
     let cx = close_r.x + 16.0 + 6.5;
     let cy = 15.0;
-    let xcol = p.pal.text;
+    let xcol = if close_hover { white() } else { p.pal.text };
     let half = 6.5;
     p.line(
         LAYER_BASE,

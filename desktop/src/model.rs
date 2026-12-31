@@ -41,6 +41,14 @@ pub(crate) enum ThemeMode {
     Dark,
 }
 
+/// 鼠标悬停在标题栏的最小化 / 最大化 / 关闭按钮上。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TitleButton {
+    Min,
+    Max,
+    Close,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DialogKind {
     Settings,

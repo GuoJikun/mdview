@@ -1,6 +1,22 @@
 use super::*;
 
 impl WindowApp {
+    fn title_button_at(&self, p: (f32, f32)) -> Option<TitleButton> {
+        if self.state.dialog.is_some() || self.state.confirm.is_some() {
+            return None;
+        }
+        let hits = &self.state.hits;
+        if hits.tb_close.hit(p) {
+            Some(TitleButton::Close)
+        } else if hits.tb_max.hit(p) {
+            Some(TitleButton::Max)
+        } else if hits.tb_min.hit(p) {
+            Some(TitleButton::Min)
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn handle_mouse_press(&mut self, window: &Arc<Window>, p: (f32, f32)) {
         // 边缘缩放
         if let Some(dir) = self.resize_edge() {
@@ -544,6 +560,11 @@ impl WindowApp {
                 self.cursor_physical = (position.x, position.y);
                 let sc = self.state.scale as f64;
                 self.cursor = ((position.x / sc) as f32, (position.y / sc) as f32);
+                let hover = self.title_button_at(self.cursor);
+                if hover != self.state.hover_title {
+                    self.state.hover_title = hover;
+                    self.invalidate();
+                }
                 if self.state.mouse_selecting && self.state.mode != Mode::Reading {
                     let p = self.cursor;
                     let g = self.state.geom();
@@ -592,6 +613,14 @@ impl WindowApp {
             }
             WindowEvent::Focused(false) => {
                 self.state.mouse_selecting = false;
+                if self.state.hover_title.take().is_some() {
+                    self.invalidate();
+                }
+            }
+            WindowEvent::CursorLeft { .. } => {
+                if self.state.hover_title.take().is_some() {
+                    self.invalidate();
+                }
             }
             WindowEvent::HoveredFile(_) => {
                 self.state.drag_hover = true;

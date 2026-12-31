@@ -8,6 +8,7 @@
 
 ### 自绘桌面端（desktop）
 
+- 修复：标题栏最小化 / 最大化 / 关闭按钮悬停没有反馈——最小化、最大化显示主题高亮底，关闭按钮显示系统红底白叉；鼠标移出窗口、窗口失焦或弹出模态框时清除悬停态；自检补悬停底色用例
 - 新增原生半透明底材：Windows 11 挂 Mica、macOS 挂 `NSVisualEffectView` vibrancy；Windows 窗口改为透明 + 无重定向位图，渲染走 DX12 DirectComposition 交换链与 PreMultiplied alpha，避免 GDI 垫层或 Opaque 交换链把系统材质盖成白板；底材生效时正文画布清屏透明、标题栏 / 标签栏叠 92% 主题底色的玻璃层、状态栏沿用半透明底色；主题或系统明暗切换时重挂材质，Windows 10 / Linux 或系统接口失败时自动回退不透明纯色；启动与底材应用结果写入日志，自检补底材场景与 surface alpha 模式选择用例
 - 继续拆分大文件：`desktop/src/ui/scene.rs` 按标题栏/标签栏/侧栏/正文/状态栏/浮层拆为 `ui/scene/`；`render.rs` 拆为 `render/{scene,gpu,image,window,offscreen}.rs`；`span_layout.rs` 拆为 `span_layout/{mod,inline,buffer,table}.rs` 且测试移到 `span_layout/tests.rs`；`edit.rs` 拆为 `edit/{lines,markers,enter,indent,block,table}.rs`；`ui/dialogs.rs` 拆为 `ui/dialogs/{mod,confirm,settings,shortcuts,about}.rs`；`markdown` 的 `project.rs` / `preview.rs` / `layout.rs` 测试移到各自 `tests.rs`，`preview` 的表格测试移到 `grid_tests.rs`
 - 拆分 `crates/app/src/state.rs`（5238 行 → `state/mod.rs` 约 437 行）：类型与消息协议拆到 `state/message.rs`，编辑语义按领域拆到 `table` / `indent` / `line` / `inline` / `delete` / `newline` / `selection` 子模块，147 个测试按功能拆到 `state/tests/{table,edit,inline,indent,selection,file}.rs`，公开 API 与既有行为保持不变
