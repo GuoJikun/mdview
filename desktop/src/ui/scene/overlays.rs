@@ -73,14 +73,8 @@ pub(super) fn paint_overlays(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mu
         let x = ctx.x.min(g.w - w - 8.0).max(8.0);
         let y = ctx.y.min(g.h - h - 8.0).max(TITLE_H);
         let panel = Rect::new(x, y, w, h);
-        let div = Div::new(6.0, p.pal.tile_border, p.pal.control).shadow(
-            -2.0,
-            6.0,
-            4.0,
-            0.0,
-            10.0,
-            hexa(0x000000, 0.10),
-        );
+        let div =
+            Div::new(6.0, p.pal.tile_border, p.pal.control).soft_shadow(5.0, hexa(0x000000, 0.14));
         paint_div(p, LAYER_POPUP, panel, &div);
         let mut ry = y + 4.0;
         for (action, label) in items {

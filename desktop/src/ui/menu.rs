@@ -10,14 +10,8 @@ pub(crate) fn paint_menu(p: &mut Painter<'_>, s: &State, menu: MenuId, hits: &mu
         total_h += if it.sep { 9.0 } else { 26.0 };
     }
     let popup = Rect::new(mx, my, width, total_h);
-    let div = Div::new(6.0, p.pal.tile_border, p.pal.control).shadow(
-        -2.0,
-        6.0,
-        4.0,
-        0.0,
-        10.0,
-        hexa(0x000000, 0.10),
-    );
+    let div =
+        Div::new(6.0, p.pal.tile_border, p.pal.control).soft_shadow(6.0, hexa(0x000000, 0.14));
     paint_div(p, LAYER_POPUP, popup, &div);
     hits.menu_popup = popup;
     let mut y = my + 4.0;
@@ -144,14 +138,8 @@ pub(crate) fn paint_menu(p: &mut Painter<'_>, s: &State, menu: MenuId, hits: &mu
                 let has_sep = kind == SubKind::Recent && !s.recent.is_empty();
                 let sub_h = 8.0 + sub_items.len() as f32 * 26.0 + if has_sep { 9.0 } else { 0.0 };
                 let submenu = Rect::new(sx, sub_y, 184.0, sub_h);
-                let sub_div = Div::new(6.0, p.pal.tile_border, p.pal.control).shadow(
-                    -2.0,
-                    6.0,
-                    4.0,
-                    0.0,
-                    10.0,
-                    hexa(0x000000, 0.10),
-                );
+                let sub_div = Div::new(6.0, p.pal.tile_border, p.pal.control)
+                    .soft_shadow(6.0, hexa(0x000000, 0.14));
                 paint_div(p, LAYER_POPUP, submenu, &sub_div);
                 hits.submenu = submenu;
                 let mut sy = sub_y + 4.0;
