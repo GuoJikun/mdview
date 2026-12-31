@@ -16,27 +16,20 @@ pub(crate) fn paint_confirm(
 
     let mut body = Column::new(card.x + 18.0, card.y + 16.0, card.w - 36.0, 0.0);
     let title_r = body.place(22.0);
-    let _ = p.text(
+    let _ = paint_text(
+        p,
         LAYER_MODAL,
-        &c.title,
-        title_r.x,
-        title_r.y,
-        15.0,
-        Weight::SEMIBOLD,
-        p.pal.text,
-        None,
+        title_r,
+        &Text::new(&c.title, 15.0, Weight::SEMIBOLD, p.pal.text),
     );
     body.skip(18.0);
     let msg_r = body.place(60.0);
-    let _ = p.text(
+    let clip = Some([card.x + 18.0, card.y + 46.0, w - 36.0, 70.0]);
+    let _ = paint_text(
+        p,
         LAYER_MODAL,
-        &c.message,
-        msg_r.x,
-        msg_r.y,
-        13.0,
-        Weight::NORMAL,
-        p.pal.text2,
-        Some([card.x + 18.0, card.y + 46.0, w - 36.0, 70.0]),
+        msg_r,
+        &Text::new(&c.message, 13.0, Weight::NORMAL, p.pal.text2).clip(clip),
     );
 
     let (primary, secondary, cancel) = c.buttons();

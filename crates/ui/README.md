@@ -10,7 +10,7 @@
 
 | 模块 | 内容 |
 |---|---|
-| `components` | `Div`、`Button`、`Input`、`Checkbox`、`Select`、`Range`、`Kbd`、`Chip` 与遮罩 |
+| `components` | `Text`、`Div`、`Button`、`Input`、`Checkbox`、`Select`、`Range`、`Kbd`、`Chip` 与遮罩 |
 | `layout` | `Row` / `Column` 顺序排布，`Header`（标题栏）、`Nav`（标签栏）、`Dialog`（模态框）几何 |
 | `flex` | HTML/CSS Flexbox 子集：方向、换行、主轴/交叉轴对齐、伸缩、间距 |
 | `theme` | `Palette` 明暗色板、`Rgba`、`hex` / `hexa` / `white` / `gc` |
@@ -19,7 +19,7 @@
 
 所有组件命名尽量与 HTML 同名同义：
 
-- 元素：`Div`、`Button`、`Input`、`Checkbox`、`Select`、`Range`、`Kbd`、`Chip`
+- 元素：`Text`、`Div`、`Button`、`Input`、`Checkbox`、`Select`、`Range`、`Kbd`、`Chip`
 - 布局：`Header`（`<header>`）、`Nav`（`<nav>`）、`Dialog`（`<dialog>`）
 
 没有直接 HTML 标签对应的 `Chip`（行内小标签）沿用通用叫法。
@@ -52,6 +52,25 @@ paint_button(p, LAYER_MODAL, rect, Button::primary("完成", 6.0));
 
 ## 通用元素
 
+### Text：单行文本
+
+```rust
+use ui::{Text, TextAlign, TextVAlign, paint_text};
+
+let r = ui::Rect::new(x, y, 200.0, 24.0);
+let text = Text::new("偏好设置", 15.0, Weight::SEMIBOLD, p.pal.text)
+    .align(TextAlign::Left)
+    .valign(TextVAlign::Middle)
+    .clip(Some([r.x, r.y, r.w, r.h]));
+let width = paint_text(p, LAYER_MODAL, r, &text);
+```
+
+- `Text::new(content, size, weight, color)`：默认无衬线、左对齐、顶部对齐
+- `.family(...)`：字体族；`.align(TextAlign::Left | Center | Right)`：水平对齐
+- `.valign(TextVAlign::Top | Middle | Bottom)`：垂直对齐，`Middle` 以行盒中线居中
+- `.clip(Some([x, y, w, h]))`：裁剪区
+- `paint_text(...)` 在给定矩形内绘制并返回文本宽度
+
 ### Div：带圆角 / 描边 / 投影的容器
 
 ```rust
@@ -66,7 +85,8 @@ paint_div(p, LAYER_BASE, card, &div);
 
 - `Div::new(radius, border, fill)`：圆角、描边色、填充色
 - `.border_width(0.0)`：无描边，只画圆角填充
-- `.shadow(dx, dy, grow_x, grow_y, radius, color)`：近似投影（偏移并放大的圆角矩形）
+- `.shadow(dx, dy, grow_x, grow_y, radius, color)`：带方向的近似投影
+- `.soft_shadow(blur, color)`：四周均匀扩散、多层叠加渐淡的柔和投影
 
 ### Button：按钮
 

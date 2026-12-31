@@ -56,15 +56,12 @@ pub(super) fn paint_contents(
     for (gi, (gname, items)) in groups.iter().enumerate() {
         let cx = col_x[gi % 2];
         let mut col = Column::new(cx, y + 54.0 + (gi / 2) as f32 * 220.0, 0.0, 0.0);
-        let _ = p.text(
+        let heading_r = Rect::new(cx, col.y(), 0.0, 20.0);
+        let _ = paint_text(
+            p,
             LAYER_MODAL,
-            gname,
-            cx,
-            col.y(),
-            12.0,
-            Weight::SEMIBOLD,
-            p.pal.muted,
-            None,
+            heading_r,
+            &Text::new(gname, 12.0, Weight::SEMIBOLD, p.pal.muted),
         );
         col.skip(24.0);
         for (keys, label) in items.iter() {
@@ -73,16 +70,11 @@ pub(super) fn paint_contents(
             let kbd_slot = row.place(132.0);
             let _ = paint_kbd(p, LAYER_MODAL, kbd_slot.x, kbd_slot.y, keys);
             let label_r = row.place(0.0);
-            let _ = p.text_center_y(
+            let _ = paint_text(
+                p,
                 LAYER_MODAL,
-                label,
-                label_r.x,
-                label_r.y + 10.0,
-                13.0,
-                Weight::NORMAL,
-                p.pal.text2,
-                Family::SansSerif,
-                None,
+                label_r,
+                &Text::new(label, 13.0, Weight::NORMAL, p.pal.text2).valign(TextVAlign::Middle),
             );
             col.skip(28.0);
         }

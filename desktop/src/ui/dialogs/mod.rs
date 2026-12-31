@@ -32,15 +32,12 @@ pub(crate) fn paint_dialog(
     let (x, y) = (layout.card.x, layout.card.y);
     hits.dialog.card = layout.card;
     paint_card(p, layout.card);
-    let _ = p.text(
+    let title_r = Rect::new(x + 16.0, y + 16.0, w - 32.0, 22.0);
+    let _ = paint_text(
+        p,
         LAYER_MODAL,
-        title,
-        x + 16.0,
-        y + 16.0,
-        15.0,
-        Weight::SEMIBOLD,
-        p.pal.text,
-        None,
+        title_r,
+        &Text::new(title, 15.0, Weight::SEMIBOLD, p.pal.text),
     );
     match kind {
         DialogKind::Settings => settings::paint_contents(p, s, x, y, w, h, hits),

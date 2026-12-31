@@ -31,15 +31,12 @@ pub(super) fn paint_contents(
     let is_focus = |name: &str| focus == Some(name);
     let mut col = Column::new(x + 16.0, y + 58.0, w - 32.0, 0.0);
     let label = |p: &mut Painter<'_>, ry: f32, text: &str| {
-        let _ = p.text(
+        let r = Rect::new(x + 16.0, ry + 4.0, 80.0, 18.0);
+        let _ = paint_text(
+            p,
             LAYER_MODAL,
-            text,
-            x + 16.0,
-            ry + 4.0,
-            12.0,
-            Weight::NORMAL,
-            p.pal.text2,
-            None,
+            r,
+            &Text::new(text, 12.0, Weight::NORMAL, p.pal.text2),
         );
     };
 
@@ -72,15 +69,12 @@ pub(super) fn paint_contents(
         Rect::new(range_slot.x, range_slot.y + 11.0, range_slot.w, 4.0),
         0.0,
     );
-    let _ = p.text(
+    let font_size_text = format!("{:.0} px", s.prefs.font_size);
+    let _ = paint_text(
+        p,
         LAYER_MODAL,
-        &format!("{:.0} px", s.prefs.font_size),
-        x + w - 150.0,
-        ry + 5.0,
-        12.0,
-        Weight::NORMAL,
-        p.pal.text3,
-        None,
+        Rect::new(x + w - 150.0, ry + 5.0, 60.0, 18.0),
+        &Text::new(&font_size_text, 12.0, Weight::NORMAL, p.pal.text3),
     );
     hits.dialog_buttons.push(("size-dec".into(), minus));
     hits.dialog_buttons.push(("size-inc".into(), plus));
@@ -102,15 +96,12 @@ pub(super) fn paint_contents(
         Rect::new(range_slot.x, range_slot.y + 11.0, range_slot.w, 4.0),
         width_ratio,
     );
-    let _ = p.text(
+    let width_text = format!("{:.0} px", s.prefs.width);
+    let _ = paint_text(
+        p,
         LAYER_MODAL,
-        &format!("{:.0} px", s.prefs.width),
-        x + w - 150.0,
-        ry + 5.0,
-        12.0,
-        Weight::NORMAL,
-        p.pal.text3,
-        None,
+        Rect::new(x + w - 150.0, ry + 5.0, 60.0, 18.0),
+        &Text::new(&width_text, 12.0, Weight::NORMAL, p.pal.text3),
     );
     hits.dialog_buttons.push(("width-dec".into(), minus2));
     hits.dialog_buttons.push(("width-inc".into(), plus2));
@@ -129,15 +120,17 @@ pub(super) fn paint_contents(
         is_focus("autosave"),
     );
     let note_r = auto_row.place((w - 118.0 - 30.0).max(1.0));
-    let _ = p.text(
+    let note_box = Rect::new(note_r.x, note_r.y + 4.0, note_r.w, 16.0);
+    let _ = paint_text(
+        p,
         LAYER_MODAL,
-        "每 5 秒静默写回原文件；未命名文档走崩溃备份",
-        note_r.x,
-        note_r.y + 4.0,
-        11.5,
-        Weight::NORMAL,
-        p.pal.text3,
-        None,
+        note_box,
+        &Text::new(
+            "每 5 秒静默写回原文件；未命名文档走崩溃备份",
+            11.5,
+            Weight::NORMAL,
+            p.pal.text3,
+        ),
     );
     hits.dialog_buttons.push((
         "autosave".into(),
@@ -154,15 +147,12 @@ pub(super) fn paint_contents(
     let tab_plus = tab_row.place(26.0);
     paint_step_button(p, LAYER_MODAL, tab_minus, "−", 13.0, is_focus("tab-dec"));
     paint_step_button(p, LAYER_MODAL, tab_plus, "+", 14.0, is_focus("tab-inc"));
-    let _ = p.text(
+    let tab_text = format!("{} 空格", s.prefs.tab_width);
+    let _ = paint_text(
+        p,
         LAYER_MODAL,
-        &format!("{} 空格", s.prefs.tab_width),
-        x + 140.0,
-        ry + 5.0,
-        12.0,
-        Weight::NORMAL,
-        p.pal.text,
-        None,
+        Rect::new(x + 140.0, ry + 5.0, 80.0, 18.0),
+        &Text::new(&tab_text, 12.0, Weight::NORMAL, p.pal.text),
     );
     hits.dialog_buttons.push(("tab-dec".into(), tab_minus));
     hits.dialog_buttons.push(("tab-inc".into(), tab_plus));
@@ -181,15 +171,16 @@ pub(super) fn paint_contents(
     );
     hits.dialog_buttons.push(("startup-view".into(), startup_r));
 
-    let _ = p.text(
+    let _ = paint_text(
+        p,
         LAYER_MODAL,
-        "偏好存在本机，重启后保留。",
-        x + 16.0,
-        col.y(),
-        11.5,
-        Weight::NORMAL,
-        p.pal.text3,
-        None,
+        Rect::new(x + 16.0, col.y(), w - 32.0, 18.0),
+        &Text::new(
+            "偏好存在本机，重启后保留。",
+            11.5,
+            Weight::NORMAL,
+            p.pal.text3,
+        ),
     );
 
     let mut actions = Row::new(x + w - 152.0, y + h - 44.0, 28.0, 8.0);

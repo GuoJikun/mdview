@@ -8,6 +8,126 @@ use glyphon::{Family, Weight};
 
 use crate::{Canvas, Rect, Rgba, hexa, theme::Palette, white};
 
+// ---- 文本 ------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TextAlign {
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TextVAlign {
+    Top,
+    Middle,
+    Bottom,
+}
+
+/// 单行 UI 文本元素：统一字号、字重、颜色、字体族、对齐方式与裁剪区。
+#[derive(Clone, Copy)]
+pub struct Text<'a> {
+    pub content: &'a str,
+    pub size: f32,
+    pub weight: Weight,
+    pub color: Rgba,
+    pub family: Family<'static>,
+    pub align: TextAlign,
+    pub valign: TextVAlign,
+    pub clip: Option<[f32; 4]>,
+}
+
+impl<'a> Text<'a> {
+    pub fn new(content: &'a str, size: f32, weight: Weight, color: Rgba) -> Self {
+        Self {
+            content,
+            size,
+            weight,
+            color,
+            family: Family::SansSerif,
+            align: TextAlign::Left,
+            valign: TextVAlign::Top,
+            clip: None,
+        }
+    }
+
+    pub fn family(mut self, family: Family<'static>) -> Self {
+        self.family = family;
+        self
+    }
+
+    pub fn align(mut self, align: TextAlign) -> Self {
+        self.align = align;
+        self
+    }
+
+    pub fn valign(mut self, valign: TextVAlign) -> Self {
+        self.valign = valign;
+        self
+    }
+
+    pub fn clip(mut self, clip: Option<[f32; 4]>) -> Self {
+        self.clip = clip;
+        self
+    }
+}
+
+/// 在 `r` 定出的排版盒内绘制单行文本；`r` 的宽高用于对齐，返回文本宽度。
+pub fn paint_text<P: Canvas + ?Sized>(p: &mut P, layer: usize, r: Rect, text: &Text<'_>) -> f32 {
+    if text.content.is_empty() {
+        return 0.0;
+    }
+    let x = match text.align {
+        TextAlign::Left => r.x,
+        TextAlign::Center => {
+            let w = p.measure(text.content, text.size, text.weight, text.family);
+            r.x + (r.w - w) * 0.5
+        }
+        TextAlign::Right => {
+            let w = p.measure(text.content, text.size, text.weight, text.family);
+            r.x + r.w - w
+        }
+    };
+    match text.valign {
+        TextVAlign::Top => p.text_at(
+            layer,
+            text.content,
+            x,
+            r.y,
+            text.size,
+            text.weight,
+            text.color,
+            text.family,
+            text.clip,
+        ),
+        TextVAlign::Middle => p.text_center_y(
+            layer,
+            text.content,
+            x,
+            r.y + r.h * 0.5,
+            text.size,
+            text.weight,
+            text.color,
+            text.family,
+            text.clip,
+        ),
+        TextVAlign::Bottom => {
+            let line_h = (text.size * 1.38).max(text.size + 2.0);
+            p.text_at(
+                layer,
+                text.content,
+                x,
+                r.y + r.h - line_h,
+                text.size,
+                text.weight,
+                text.color,
+                text.family,
+                text.clip,
+            )
+        }
+    }
+}
+
 // ---- 面板 ------------------------------------------------------------------
 
 /// 浮层 / 弹窗的近似投影：偏移后的圆角矩形，或 `blur > 0` 时四周均匀扩散的柔化投影。
@@ -623,4 +743,94 @@ pub fn paint_chip<P: Canvas + ?Sized>(
         None,
     );
     box_w
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::Palette;
+
+    struct FakeCanvas {
+        pal: Palette,
+        drawn: Vec<(String, f32, f32)>,
+    }
+
+    impl FakeCanvas {
+        fn new() -> Self {
+            Self {
+                pal: Palette::new(false),
+                drawn: Vec::new(),
+            }
+        }
+    }
+
+    impl Canvas for FakeCanvas {
+        fn palette(&self) -> &Palette {
+            &self.pal
+        }
+        fn rect(&mut self, _: usize, _: f32, _: f32, _: f32, _: f32, _: Rgba) {}
+        fn line(&mut self, _: usize, _: f32, _: f32, _: f32, _: f32, _: f32, _: Rgba) {}
+        fn rrect(&mut self, _: usize, _: f32, _: f32, _: f32, _: f32, _: f32, _: Rgba) {}
+        #[allow(clippy::too_many_arguments)]
+        fn border_rect(
+            &mut self,
+            _: usize,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: f32,
+            _: Rgba,
+            _: Rgba,
+        ) {
+        }
+        #[allow(clippy::too_many_arguments)]
+        fn text_at(
+            &mut self,
+            _: usize,
+            text: &str,
+            x: f32,
+            y: f32,
+            size: f32,
+            _: Weight,
+            _: Rgba,
+            _: Family<'static>,
+            _: Option<[f32; 4]>,
+        ) -> f32 {
+            self.drawn.push((text.to_owned(), x, y));
+            text.chars().count() as f32 * size
+        }
+        fn measure(&mut self, text: &str, size: f32, _: Weight, _: Family<'static>) -> f32 {
+            text.chars().count() as f32 * size
+        }
+    }
+
+    #[test]
+    fn text_aligns_and_measures_inside_box() {
+        let mut c = FakeCanvas::new();
+        let fg = c.pal.fg;
+        let box_rect = Rect::new(10.0, 20.0, 100.0, 40.0);
+        let center = Text::new("abcd", 10.0, Weight::NORMAL, fg)
+            .align(TextAlign::Center)
+            .valign(TextVAlign::Middle);
+        let w = paint_text(&mut c, 0, box_rect, &center);
+        assert_eq!(w, 40.0);
+        assert_eq!(c.drawn[0].1, 40.0);
+
+        let line_h = (10.0 * 1.38f32).max(12.0);
+        let expect_y = 20.0 + 20.0 - line_h * 0.5;
+        assert!((c.drawn[0].2 - expect_y).abs() < 0.001);
+
+        c.drawn.clear();
+        let right = Text::new("abcd", 10.0, Weight::NORMAL, fg).align(TextAlign::Right);
+        paint_text(&mut c, 0, box_rect, &right);
+        assert_eq!(c.drawn[0].1, 70.0);
+        assert_eq!(c.drawn[0].2, 20.0);
+
+        c.drawn.clear();
+        let bottom = Text::new("ab", 10.0, Weight::NORMAL, fg).valign(TextVAlign::Bottom);
+        paint_text(&mut c, 0, box_rect, &bottom);
+        assert!((c.drawn[0].2 - (20.0 + 40.0 - line_h)).abs() < 0.001);
+    }
 }

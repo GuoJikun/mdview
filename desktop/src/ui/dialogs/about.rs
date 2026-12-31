@@ -17,66 +17,51 @@ pub(super) fn paint_contents(
     let icon = head.place(44.0);
     let tile = Div::new(12.0, p.pal.accent_soft, p.pal.accent_soft).border_width(0.0);
     paint_div(p, LAYER_MODAL, icon, &tile);
-    let mark = "M↓";
-    let mark_w = p.measure(mark, 16.0, Weight::BOLD, Family::SansSerif);
-    let _ = p.text_center_y(
-        LAYER_MODAL,
-        mark,
-        icon.x + (icon.w - mark_w) * 0.5,
-        icon.y + icon.h * 0.5,
-        16.0,
-        Weight::BOLD,
-        p.pal.accent,
-        Family::SansSerif,
-        None,
-    );
+    let mark = Text::new("M↓", 16.0, Weight::BOLD, p.pal.accent)
+        .align(TextAlign::Center)
+        .valign(TextVAlign::Middle);
+    let _ = paint_text(p, LAYER_MODAL, icon, &mark);
     let brand_w = (x + w - 16.0) - (icon.x + icon.w + 12.0);
     let mut brand = Column::new(icon.x + icon.w + 12.0, icon.y + 4.0, brand_w.max(1.0), 0.0);
     let name_r = brand.place(22.0);
-    let _ = p.text(
+    let _ = paint_text(
+        p,
         LAYER_MODAL,
-        APP_NAME,
-        name_r.x,
-        name_r.y,
-        15.0,
-        Weight::SEMIBOLD,
-        p.pal.text,
-        None,
+        name_r,
+        &Text::new(APP_NAME, 15.0, Weight::SEMIBOLD, p.pal.text),
     );
     let version_r = brand.place(18.0);
-    let _ = p.text(
+    let _ = paint_text(
+        p,
         LAYER_MODAL,
-        "版本 0.3.0",
-        version_r.x,
-        version_r.y,
-        12.0,
-        Weight::NORMAL,
-        p.pal.text3,
-        None,
+        version_r,
+        &Text::new("版本 0.3.0", 12.0, Weight::NORMAL, p.pal.text3),
     );
 
     body.skip(14.0);
     let desc1 = body.place(20.0);
-    let _ = p.text(
+    let _ = paint_text(
+        p,
         LAYER_MODAL,
-        "一个用 Rust 写内核的 Markdown 编辑器：",
-        desc1.x,
-        desc1.y,
-        12.0,
-        Weight::NORMAL,
-        p.pal.text2,
-        None,
+        desc1,
+        &Text::new(
+            "一个用 Rust 写内核的 Markdown 编辑器：",
+            12.0,
+            Weight::NORMAL,
+            p.pal.text2,
+        ),
     );
     let desc2 = body.place(20.0);
-    let _ = p.text(
+    let _ = paint_text(
+        p,
         LAYER_MODAL,
-        "文本、解析与排版都在 Rust 侧完成，窗口全部自绘。",
-        desc2.x,
-        desc2.y,
-        12.0,
-        Weight::NORMAL,
-        p.pal.text2,
-        None,
+        desc2,
+        &Text::new(
+            "文本、解析与排版都在 Rust 侧完成，窗口全部自绘。",
+            12.0,
+            Weight::NORMAL,
+            p.pal.text2,
+        ),
     );
 
     let mut actions = Row::new(x + w - 76.0, y + h - 44.0, 28.0, 0.0);
