@@ -85,6 +85,11 @@ pub(crate) fn make_buffer(
     let metrics = Metrics::new(base.size, base.line_height);
     let mut buf = Buffer::new(fs, metrics);
     let default_attrs = attrs_for(&base, TStyle::default(), None, pal);
+    let placeholder_natural = if inline.placeholders.is_empty() {
+        0.0
+    } else {
+        measure_placeholder(fs, &base, pal)
+    };
     if inline.text.is_empty() {
         buf.set_text("", &default_attrs, Shaping::Advanced, None);
     } else {
@@ -124,10 +129,21 @@ pub(crate) fn make_buffer(
             if !inline.text.is_char_boundary(a) || !inline.text.is_char_boundary(b) {
                 continue;
             }
-            owned.push((
-                inline.text[a..b].to_string(),
-                attrs_for(&base, style, color, pal),
-            ));
+            let mut attrs = attrs_for(&base, style, color, pal);
+            if let Some(ph) = inline
+                .placeholders
+                .iter()
+                .find(|p| p.disp_start <= a && b <= p.disp_end)
+            {
+                // 透明占位字符：宽高只参与排版，不绘制；字距补足到公式像素宽度，
+                // 行高按公式实际高度扩展，字号保持基准以保证基线稳定。
+                let spacing = (ph.width - placeholder_natural) / base.size.max(1.0);
+                attrs = attrs
+                    .color(glyphon::Color::rgba(0, 0, 0, 0))
+                    .metrics(Metrics::new(base.size, ph.line_height))
+                    .letter_spacing(spacing);
+            }
+            owned.push((inline.text[a..b].to_string(), attrs));
         }
         let iter = owned.iter().map(|(s, a)| (s.as_str(), a.clone()));
         buf.set_rich_text(iter, &default_attrs, Shaping::Advanced, None);
@@ -136,6 +152,21 @@ pub(crate) fn make_buffer(
     buf.set_size(Some(width.max(24.0)), None);
     buf.shape_until_scroll(fs, false);
     buf
+}
+
+/// 测量透明公式占位字符的自然宽度，用于按目标像素宽度换算字距。
+fn measure_placeholder(fs: &mut FontSystem, base: &BaseStyle, pal: &Palette) -> f32 {
+    let attrs = attrs_for(base, TStyle::default(), None, pal);
+    let mut buf = Buffer::new(fs, Metrics::new(base.size, base.line_height));
+    buf.set_text("\u{FFFC}", &attrs, Shaping::Advanced, None);
+    buf.set_wrap(Wrap::None);
+    buf.set_size(Some(2000.0), None);
+    buf.shape_until_scroll(fs, false);
+    buf.layout_runs()
+        .next()
+        .map(|r| r.line_w)
+        .filter(|w| w.is_finite() && *w > 0.0)
+        .unwrap_or(base.size)
 }
 
 pub(crate) fn buffer_height(buf: &Buffer, fallback: f32) -> f32 {

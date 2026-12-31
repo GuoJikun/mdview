@@ -8,6 +8,7 @@
 
 ### 自绘桌面端（desktop）
 
+- 数学公式接入纯 Rust 排版引擎 RaTeX（`ratex-parser` / `ratex-layout` / `ratex-render`，内嵌 KaTeX 字体）：行内公式以透明占位字形参与 cosmic-text 断行与基线对齐，块级公式单独居中显示，支持分式、根号、积分上下限、矩阵等 TeX 语法；公式按源码 + 字号 + 颜色 + 行内/块级命令行缓存透明 PNG 到配置目录 `images/math-*.png`，解析或渲染失败自动回退源码显示；补公式栅格化 / 缓存命中 / 占位宽度 / 非法公式回退测试
 - 补齐数学公式与脚注显示：行内 / 块级公式用衬线斜体强调色显示源公式，脚注引用显示 `[n]` 编号，脚注定义用较小字号正文呈现；支持远程 `http(s)` 图片后台下载并缓存到配置目录 `images/`（URL FNV 哈希命名、临时文件原子改名、同一 URL 去重、完成后自动重排），无缓存或下载失败时回退 alt 文本；补缓存键 / 缓存命中与公式脚注布局测试
 - 增强工作区体验：文件 / 目录行操作按钮、标题操作、`Aa` 与新增的「名」文件名过滤开关增加悬停提示；文件树支持右键菜单（新建文件 / 文件夹、打开、重命名、在资源管理器中显示、删除，Esc / 点击空白关闭）；「名」开关把工作区全文搜索切到按当前目录树可见文件名过滤（遵循 `Aa` 大小写）；侧栏目录行结果缓存，重绘 / 悬停 / 滚轮计数不再反复克隆整棵树
 - 抽离通用界面 crate `ui`：把页面元素按 HTML 同名同义命名并移入独立 crate `crates/ui`——`Div`、`Button`、`Input`、`Checkbox`、`Select`、`Range`、`Kbd`、`Chip`，以及 `Row` / `Column` 顺序布局、`Header`（标题栏）、`Nav`（标签栏）、`Dialog`（模态框）布局和 HTML Flexbox 子集（`crates/ui/src/flex.rs`：方向、换行、主轴/交叉轴对齐、`flex-grow` / `flex-shrink` / `flex-basis`、`justify-content` / `align-items` / `align-content`、`gap`、margin/padding）；补充 `crates/ui/README.md` 使用文档；通过 `Canvas` trait 与桌面 `Painter` 解耦，桌面端各场景统一复用组件并保留原有命中区域；补布局组件回归测试

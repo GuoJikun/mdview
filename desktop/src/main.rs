@@ -6,6 +6,7 @@ mod doc;
 mod edit;
 mod geometry;
 mod images;
+mod math;
 mod menu;
 mod model;
 mod persist;

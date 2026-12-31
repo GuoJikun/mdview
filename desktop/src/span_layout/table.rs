@@ -12,6 +12,7 @@ pub(crate) fn render_table(
     width: f32,
     texts: &mut Vec<LaidText>,
     buffers: &mut Vec<Arc<Buffer>>,
+    maths: &mut Vec<PlacedMath>,
 ) -> (f32, BlockDecor) {
     let rows = &grid.rows;
     let ncols = rows.iter().map(|r| r.cells.len()).max().unwrap_or(1).max(1);
@@ -45,7 +46,16 @@ pub(crate) fn render_table(
                             && !matches!(s.kind, SpanKind::Break { .. })
                     })
                     .collect();
-                inline = build_inline(src, &spans, pal);
+                inline = build_inline(
+                    src,
+                    &spans,
+                    pal,
+                    MathCfg {
+                        size,
+                        line_height: cell_lh,
+                        cache_dir: cfg.image_cache_dir,
+                    },
+                );
                 let base = BaseStyle {
                     family: cfg.font_kind,
                     size,
@@ -123,7 +133,7 @@ pub(crate) fn render_table(
                     _ => 0.0,
                 };
                 let starts = line_starts_of(&cb.inline.text);
-                push_text_item(
+                let ti = push_text_item(
                     texts,
                     buffers,
                     buf,
@@ -137,6 +147,7 @@ pub(crate) fn render_table(
                     size,
                     cell_lh,
                 );
+                collect_math_placements(&cb.inline, texts, buffers, ti, maths);
             }
         }
         row_y += row_h;

@@ -36,6 +36,15 @@ pub(super) fn paint_document(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mu
                 }
             }
         }
+        // 数学公式：RaTeX 栅格化的透明图片覆盖在透明占位字符位置。
+        for m in &lay.maths {
+            let mx = g.doc_x + m.x;
+            let my = origin_y + m.y;
+            if rect_intersects([mx, my, m.w, m.h], doc_clip) {
+                p.scene
+                    .image(LAYER_BASE, m.path.clone(), mx, my, m.w, m.h, doc_clip);
+            }
+        }
         let sel = doc.selection();
         let find_ranges = if s.find_open {
             s.find_ranges_on(&doc.text).unwrap_or_default()

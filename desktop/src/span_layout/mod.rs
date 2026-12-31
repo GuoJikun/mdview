@@ -15,6 +15,7 @@ use markdown::{
 
 use crate::doc::{
     BlockDecor, BlockKind, DocLayout, FontKind, Heading, LaidBlock, LaidText, MapSeg, PlacedImage,
+    PlacedMath,
 };
 use crate::theme::{Palette, Rgba, gc};
 
@@ -26,7 +27,7 @@ mod table;
 mod tests;
 
 pub(crate) use buffer::*;
-pub(crate) use build::{BlockCache, build_layout};
+pub(crate) use build::{BlockCache, build_layout, collect_math_placements};
 pub(crate) use inline::*;
 pub(crate) use table::*;
 pub struct Config<'a> {

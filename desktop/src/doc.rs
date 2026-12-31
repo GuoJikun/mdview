@@ -560,6 +560,21 @@ pub struct PlacedImage {
     pub block_end: usize,
 }
 
+/// 行内 / 块级数学公式：由 RaTeX 栅格化的透明图片在内容坐标里的位置与尺寸。
+#[derive(Clone, Debug)]
+pub struct PlacedMath {
+    pub path: PathBuf,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    /// 公式源码区间（用于测试与调试）
+    #[allow(dead_code)]
+    pub src_start: usize,
+    #[allow(dead_code)]
+    pub src_end: usize,
+}
+
 pub struct DocLayout {
     pub texts: Vec<LaidText>,
     pub blocks: Vec<LaidBlock>,
@@ -567,6 +582,7 @@ pub struct DocLayout {
     pub total_height: f32,
     pub outline: Vec<Heading>,
     pub images: Vec<PlacedImage>,
+    pub maths: Vec<PlacedMath>,
     pub empty: bool,
 }
 

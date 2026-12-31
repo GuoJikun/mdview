@@ -1,9 +1,33 @@
 use super::*;
 
+use crate::math::MathImage;
+
+#[derive(Clone)]
 pub(crate) struct ISeg {
     pub(crate) range: Range<usize>,
     pub(crate) style: TStyle,
     pub(crate) color: Option<Rgba>,
+}
+
+/// 行内公式占位：在 cosmic-text 文本流中用单个透明字符占位，按公式宽度
+/// 调整字距并保留精确基线，随后把栅格化图片覆盖到占位字符位置。
+pub(crate) struct MathPlaceholder {
+    pub(crate) disp_start: usize,
+    pub(crate) disp_end: usize,
+    pub(crate) src_start: usize,
+    pub(crate) src_end: usize,
+    pub(crate) width: f32,
+    pub(crate) line_height: f32,
+    pub(crate) image: MathImage,
+    pub(crate) center: bool,
+}
+
+/// 构建行内片段时渲染公式所需的上下文。
+#[derive(Clone, Copy)]
+pub(crate) struct MathCfg<'a> {
+    pub(crate) size: f32,
+    pub(crate) line_height: f32,
+    pub(crate) cache_dir: Option<&'a Path>,
 }
 
 #[derive(Clone, Copy)]
@@ -19,6 +43,7 @@ pub(crate) struct InlineOut {
     pub(crate) map: Vec<MapSeg>,
     pub(crate) segs: Vec<ISeg>,
     pub(crate) paints: Vec<(Range<usize>, TokenPaint)>,
+    pub(crate) placeholders: Vec<MathPlaceholder>,
 }
 
 impl InlineOut {
@@ -28,6 +53,7 @@ impl InlineOut {
             map: Vec::new(),
             segs: Vec::new(),
             paints: Vec::new(),
+            placeholders: Vec::new(),
         }
     }
 
@@ -61,6 +87,40 @@ impl InlineOut {
             range: dstart..dend,
             style,
             color,
+        });
+    }
+
+    pub(crate) fn push_math(
+        &mut self,
+        span: &Span,
+        image: MathImage,
+        cfg: MathCfg<'_>,
+        center: bool,
+    ) {
+        let dstart = self.text.len();
+        self.text.push('\u{FFFC}');
+        let dend = self.text.len();
+        self.map.push(MapSeg {
+            disp_start: dstart,
+            disp_end: dend,
+            src_start: span.byte.start,
+            src_end: span.byte.end.max(span.byte.start),
+        });
+        self.segs.push(ISeg {
+            range: dstart..dend,
+            style: TStyle::default(),
+            color: None,
+        });
+        let line_height = cfg.line_height.max(image.height + 4.0);
+        self.placeholders.push(MathPlaceholder {
+            disp_start: dstart,
+            disp_end: dend,
+            src_start: span.byte.start,
+            src_end: span.byte.end,
+            width: image.width,
+            line_height,
+            image,
+            center,
         });
     }
 
@@ -122,11 +182,31 @@ pub(crate) fn span_style(span: &Span) -> TStyle {
     }
 }
 
-pub(crate) fn build_inline(src: &str, spans: &[&Span], pal: &Palette) -> InlineOut {
+pub(crate) fn build_inline(
+    src: &str,
+    spans: &[&Span],
+    pal: &Palette,
+    math: MathCfg<'_>,
+) -> InlineOut {
     let mut out = InlineOut::new();
+    let sole_display_math =
+        spans.len() == 1 && matches!(spans[0].kind, SpanKind::Math { display: true });
     for span in spans {
         let style = span_style(span);
         match &span.kind {
+            SpanKind::Math { display } => {
+                if let Some(image) = crate::math::render(
+                    span.text.as_str(),
+                    *display,
+                    math.size,
+                    pal.fg,
+                    math.cache_dir,
+                ) {
+                    out.push_math(span, image, math, sole_display_math && *display);
+                } else {
+                    out.push_span(src, span, style, None);
+                }
+            }
             SpanKind::Image => {
                 let label = if span.text.trim().is_empty() {
                     "图"
@@ -267,7 +347,12 @@ pub(crate) fn list_marker_at(src: &str, byte: usize, ordered: bool) -> String {
     }
 }
 
-pub(crate) fn build_list_inline(src: &str, block: &MdBlock, pal: &Palette) -> InlineOut {
+pub(crate) fn build_list_inline(
+    src: &str,
+    block: &MdBlock,
+    pal: &Palette,
+    math: MathCfg<'_>,
+) -> InlineOut {
     let mut out = InlineOut::new();
     let items = block
         .list
@@ -316,6 +401,19 @@ pub(crate) fn build_list_inline(src: &str, block: &MdBlock, pal: &Palette) -> In
         }
         let style = span_style(span);
         match &span.kind {
+            SpanKind::Math { display } => {
+                if let Some(image) = crate::math::render(
+                    span.text.as_str(),
+                    *display,
+                    math.size,
+                    pal.fg,
+                    math.cache_dir,
+                ) {
+                    out.push_math(span, image, math, false);
+                } else {
+                    out.push_span(src, span, style, None);
+                }
+            }
             SpanKind::Image => {
                 let label = if span.text.trim().is_empty() {
                     "图"

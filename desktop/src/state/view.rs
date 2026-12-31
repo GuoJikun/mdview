@@ -350,9 +350,76 @@ mod tests {
                 }
             }
         }
-        assert!(shown.contains("E=mc^2"), "公式应显示内容: {shown:?}");
+        assert_eq!(lay.maths.len(), 1, "公式应走 RaTeX 栅格化");
+        let m = &lay.maths[0];
+        assert!(m.path.is_file(), "公式缓存图片应存在: {:?}", m.path);
+        assert!(m.w > 8.0 && m.h > 8.0, "公式尺寸应有效: {}x{}", m.w, m.h);
+        assert!(
+            m.src_start < m.src_end && m.src_end <= st.docs[0].text.len(),
+            "公式源码区间应有效: {}..{}",
+            m.src_start,
+            m.src_end
+        );
+        assert!(
+            shown.contains('\u{FFFC}'),
+            "文本流中应有公式占位: {shown:?}"
+        );
         assert!(!shown.contains('$'), "公式定界符应被折叠: {shown:?}");
         assert!(shown.contains("[1]"), "脚注引用应显示编号: {shown:?}");
         assert!(shown.contains("注释内容"), "脚注正文应可见: {shown:?}");
+    }
+
+    #[test]
+    fn math_placeholder_width_matches_rendered_formula_and_invalid_falls_back() {
+        let mut gpu = crate::render::create_headless_gpu();
+        let mut st = State::new();
+        st.window_size = (900.0, 600.0);
+        st.scale = 1.0;
+        st.docs[0] = Doc::from_text(
+            1,
+            None,
+            "前 $\\frac{a}{b}+x^2$ 后".into(),
+            TextEncoding::Utf8,
+        );
+        st.ensure_layout(&mut gpu.font_system);
+        let lay = st.layout.as_ref().unwrap();
+        assert_eq!(lay.maths.len(), 1);
+        let m = &lay.maths[0];
+        let t = &lay.texts[0];
+        let buf = &lay.buffers[t.buf];
+        let mut glyph_w = None;
+        for run in buf.layout_runs() {
+            for g in run.glyphs {
+                if run.text.get(g.start..g.end) == Some("\u{FFFC}") {
+                    glyph_w = Some(g.w);
+                }
+            }
+        }
+        let gw = glyph_w.expect("应找到公式占位 glyph");
+        assert!(
+            (gw - m.w).abs() < 2.0,
+            "占位 glyph 宽度应贴合公式宽度: glyph={gw}, math={}",
+            m.w
+        );
+
+        let mut bad = State::new();
+        bad.window_size = (900.0, 600.0);
+        bad.scale = 1.0;
+        bad.docs[0] = Doc::from_text(2, None, "坏公式 $\\frac{a}{$".into(), TextEncoding::Utf8);
+        bad.ensure_layout(&mut gpu.font_system);
+        let lay = bad.layout.as_ref().unwrap();
+        assert!(lay.maths.is_empty(), "非法公式应回退源码显示");
+        let mut shown = String::new();
+        for t in &lay.texts {
+            if let Some(buf) = lay.buffers.get(t.buf) {
+                for run in buf.layout_runs() {
+                    shown.push_str(run.text);
+                }
+            }
+        }
+        assert!(
+            shown.contains("\\frac{a}{"),
+            "回退展示应保留源码: {shown:?}"
+        );
     }
 }
