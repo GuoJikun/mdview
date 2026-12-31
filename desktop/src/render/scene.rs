@@ -50,6 +50,9 @@ pub struct ImageDraw {
     pub rect: [f32; 4],
     /// 逻辑坐标裁剪区 [x, y, w, h]
     pub clip: [f32; 4],
+    /// 是否检测磁盘文件变化。数学公式等内部内容寻址缓存文件可设为 false，
+    /// 避免滚动时每 500ms 对大量公式 PNG 做元数据校验。
+    pub watch: bool,
 }
 
 pub struct Layer {
@@ -198,6 +201,29 @@ impl Scene {
             path,
             rect: [x, y, w, h],
             clip,
+            watch: true,
+        });
+    }
+
+    /// 绘制内容不可变的静态图片（例如内容寻址的公式 PNG），跳过磁盘变化探测。
+    pub fn image_static(
+        &mut self,
+        layer: usize,
+        path: PathBuf,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        clip: [f32; 4],
+    ) {
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        self.layers[layer].images.push(ImageDraw {
+            path,
+            rect: [x, y, w, h],
+            clip,
+            watch: false,
         });
     }
 }

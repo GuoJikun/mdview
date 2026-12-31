@@ -1,5 +1,5 @@
 use bytemuck::{Pod, Zeroable};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -75,7 +75,146 @@ fn fs(i: VOut) -> @location(0) vec4<f32> {
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 struct ImageInst {
     rect: [f32; 4],
+    /// 图集内 UV 矩形：[u0, v0, u1, v1]
+    uv: [f32; 4],
     clip: [f32; 4],
+}
+
+/// 图集页边长（像素）。小图（公式、图标等）复用同一张大纹理，绘制时按页合批。
+const IMAGE_ATLAS_PAGE: u32 = 2048;
+/// 图集内每张图片四周保留的透明边距，避免线性采样串色。
+const IMAGE_ATLAS_PAD: u32 = 1;
+/// 每帧最多上传的新图片数，避免一次跳转出现大量新公式时单帧卡顿。
+const MAX_IMAGE_UPLOADS_PER_FRAME: usize = 6;
+/// 后台解码并发上限：避免快速滚动到大量新公式时瞬间拉起几十上百个线程抢占 CPU。
+const MAX_IMAGE_DECODE_THREADS: usize = 2;
+
+#[derive(Clone, Copy, Debug)]
+struct ImageSlot {
+    page: usize,
+    uv: [f32; 4],
+}
+
+struct ImageShelf {
+    y: u32,
+    height: u32,
+    x: u32,
+}
+
+struct ImagePage {
+    width: u32,
+    height: u32,
+    texture: wgpu::Texture,
+    bind_group: wgpu::BindGroup,
+    shelves: Vec<ImageShelf>,
+    cursor_y: u32,
+    /// 是否参与通用图集打包；超大或超宽图片使用独占纹理页。
+    packable: bool,
+}
+
+impl ImagePage {
+    fn alloc(&mut self, w: u32, h: u32) -> Option<[u32; 4]> {
+        let pad = IMAGE_ATLAS_PAD;
+        let aw = w.saturating_add(pad * 2);
+        let ah = h.saturating_add(pad * 2);
+        if aw > self.width {
+            return None;
+        }
+        for shelf in &mut self.shelves {
+            if shelf.height >= ah && shelf.x.saturating_add(aw) <= self.width {
+                let x = shelf.x;
+                shelf.x = shelf.x.saturating_add(aw);
+                return Some([x + pad, shelf.y + pad, w, h]);
+            }
+        }
+        if self.cursor_y.saturating_add(ah) <= self.height {
+            let y = self.cursor_y;
+            self.cursor_y = self.cursor_y.saturating_add(ah);
+            self.shelves.push(ImageShelf {
+                y,
+                height: ah,
+                x: aw,
+            });
+            return Some([pad, y + pad, w, h]);
+        }
+        None
+    }
+}
+
+fn create_image_page(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+    width: u32,
+    height: u32,
+    packable: bool,
+) -> ImagePage {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("mdview image atlas page"),
+        size: wgpu::Extent3d {
+            width: width.max(1),
+            height: height.max(1),
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("mdview image atlas bind group"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+        ],
+    });
+    ImagePage {
+        width: width.max(1),
+        height: height.max(1),
+        texture,
+        bind_group,
+        shelves: Vec::new(),
+        cursor_y: 0,
+        packable,
+    }
+}
+
+fn write_image_region(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    x: u32,
+    y: u32,
+    img: &DecodedImage,
+) {
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d { x, y, z: 0 },
+            aspect: wgpu::TextureAspect::All,
+        },
+        &img.data,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(img.row_stride),
+            rows_per_image: Some(img.height),
+        },
+        wgpu::Extent3d {
+            width: img.width,
+            height: img.height,
+            depth_or_array_layers: 1,
+        },
+    );
 }
 
 const IMAGE_SHADER: &str = r#"
@@ -89,8 +228,9 @@ struct Globals {
 
 struct Inst {
     @location(0) rect: vec4<f32>,
-    @location(1) clip: vec4<f32>,
-};
+    @location(1) uv: vec4<f32>,
+    @location(2) clip: vec4<f32>,
+}
 
 struct VOut {
     @builtin(position) pos: vec4<f32>,
@@ -112,7 +252,7 @@ fn vs(@builtin(vertex_index) vi: u32, inst: Inst) -> VOut {
     );
     var o: VOut;
     o.pos = vec4<f32>(ndc, 0.0, 1.0);
-    o.uv = c;
+    o.uv = inst.uv.xy + c * (inst.uv.zw - inst.uv.xy);
     o.clip = inst.clip;
     return o;
 }
@@ -140,9 +280,18 @@ pub struct Gpu {
     image_bgl: wgpu::BindGroupLayout,
     image_bufs: [wgpu::Buffer; LAYER_COUNT],
     image_caps: [u64; LAYER_COUNT],
-    image_cache: HashMap<PathBuf, Option<wgpu::BindGroup>>,
+    /// 每层图片按图集页分组的绘制区间：(页索引, 起始实例, 实例数)
+    image_draws: [Vec<(usize, u32, u32)>; LAYER_COUNT],
+    image_pages: Vec<ImagePage>,
+    image_cache: HashMap<PathBuf, Option<ImageSlot>>,
     image_fps: HashMap<PathBuf, (u64, u128)>,
     image_pending: HashMap<PathBuf, (u64, u128, Receiver<Option<DecodedImage>>)>,
+    /// 等待后台线程解码的图片队列（限制并发线程数）
+    image_decode_queue: VecDeque<(PathBuf, u64, u128)>,
+    image_decoding: usize,
+    /// 后台已解码完成、等待分帧上传到图集的图片
+    image_ready: VecDeque<(PathBuf, u64, u128, DecodedImage)>,
+    image_queued: HashSet<PathBuf>,
     image_wake: Option<Arc<dyn Fn() + Send + Sync>>,
     last_image_check: Option<Instant>,
     sampler: wgpu::Sampler,
@@ -317,6 +466,11 @@ impl Gpu {
                 offset: 16,
                 shader_location: 1,
             },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 32,
+                shader_location: 2,
+            },
         ];
         let image_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("image pipeline"),
@@ -402,9 +556,15 @@ impl Gpu {
             image_bgl,
             image_bufs,
             image_caps,
+            image_draws: std::array::from_fn(|_| Vec::new()),
+            image_pages: Vec::new(),
             image_cache: HashMap::new(),
             image_fps: HashMap::new(),
             image_pending: HashMap::new(),
+            image_decode_queue: VecDeque::new(),
+            image_decoding: 0,
+            image_ready: VecDeque::new(),
+            image_queued: HashSet::new(),
             image_wake: None,
             last_image_check: None,
             sampler,
@@ -428,6 +588,73 @@ impl Gpu {
     /// 注册图片后台解码完成后的唤醒回调（窗口端通过事件代理请求重绘）。
     pub fn set_image_wake(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
         self.image_wake = Some(wake);
+    }
+
+    /// 把已解码图片写入图集页（小图共页，超大图独占纹理页）。
+    fn insert_decoded_image(&mut self, img: &DecodedImage) -> ImageSlot {
+        let pad = IMAGE_ATLAS_PAD;
+        let fits_atlas = img.width.saturating_add(pad * 2) <= IMAGE_ATLAS_PAGE
+            && img.height.saturating_add(pad * 2) <= IMAGE_ATLAS_PAGE;
+        if fits_atlas {
+            let mut found = None;
+            for (i, page) in self.image_pages.iter_mut().enumerate() {
+                if !page.packable {
+                    continue;
+                }
+                if let Some(rect) = page.alloc(img.width, img.height) {
+                    found = Some((i, rect));
+                    break;
+                }
+            }
+            let (page_idx, rect) = match found {
+                Some(v) => v,
+                None => {
+                    let mut page = create_image_page(
+                        &self.device,
+                        &self.image_bgl,
+                        &self.sampler,
+                        IMAGE_ATLAS_PAGE,
+                        IMAGE_ATLAS_PAGE,
+                        true,
+                    );
+                    let rect = page
+                        .alloc(img.width, img.height)
+                        .expect("图片应能放入空白图集页");
+                    self.image_pages.push(page);
+                    (self.image_pages.len() - 1, rect)
+                }
+            };
+            write_image_region(
+                &self.queue,
+                &self.image_pages[page_idx].texture,
+                rect[0],
+                rect[1],
+                img,
+            );
+            let page = &self.image_pages[page_idx];
+            let uv = [
+                rect[0] as f32 / page.width as f32,
+                rect[1] as f32 / page.height as f32,
+                (rect[0] + rect[2]) as f32 / page.width as f32,
+                (rect[1] + rect[3]) as f32 / page.height as f32,
+            ];
+            ImageSlot { page: page_idx, uv }
+        } else {
+            let page = create_image_page(
+                &self.device,
+                &self.image_bgl,
+                &self.sampler,
+                img.width,
+                img.height,
+                false,
+            );
+            write_image_region(&self.queue, &page.texture, 0, 0, img);
+            self.image_pages.push(page);
+            ImageSlot {
+                page: self.image_pages.len() - 1,
+                uv: [0.0, 0.0, 1.0, 1.0],
+            }
+        }
     }
 
     /// 准备一帧：上传矩形实例、glyphon 文本，记录并提交渲染命令。
@@ -462,27 +689,149 @@ impl Gpu {
             }
         }
 
-        // 上传图片实例（逻辑坐标 → 物理像素），并解码 / 缓存纹理
+        // 图片：收集本帧需要显示的路径（去重）；watch 标记是否需要探测文件变化
         let s = scene.scale;
+        let mut needed_paths: Vec<(&std::path::Path, bool)> = Vec::new();
+        let mut seen_needed: HashSet<&std::path::Path> = HashSet::new();
         for layer in 0..LAYER_COUNT {
-            let insts: Vec<ImageInst> = scene.layers[layer]
-                .images
-                .iter()
-                .map(|img| ImageInst {
-                    rect: [
-                        img.rect[0] * s,
-                        img.rect[1] * s,
-                        img.rect[2] * s,
-                        img.rect[3] * s,
-                    ],
-                    clip: [
-                        img.clip[0] * s,
-                        img.clip[1] * s,
-                        img.clip[2] * s,
-                        img.clip[3] * s,
-                    ],
-                })
-                .collect();
+            for img in &scene.layers[layer].images {
+                if seen_needed.insert(img.path.as_path()) {
+                    needed_paths.push((img.path.as_path(), img.watch));
+                }
+            }
+        }
+        // 收取后台线程已解码完成的图片，进入待上传队列（避免滚动时主线程解码卡顿）
+        let pending_keys: Vec<PathBuf> = self.image_pending.keys().cloned().collect();
+        for path in pending_keys {
+            let result = match self
+                .image_pending
+                .get(&path)
+                .map(|(_, _, rx)| rx.try_recv())
+            {
+                Some(Ok(res)) => Some(res),
+                Some(Err(TryRecvError::Disconnected)) => Some(None),
+                Some(Err(TryRecvError::Empty)) | None => None,
+            };
+            let Some(img) = result else {
+                continue;
+            };
+            let Some((fp0, fp1, _)) = self.image_pending.remove(&path) else {
+                continue;
+            };
+            self.image_decoding = self.image_decoding.saturating_sub(1);
+            match img {
+                Some(img) => {
+                    self.image_queued.insert(path.clone());
+                    self.image_ready.push_back((path, fp0, fp1, img));
+                }
+                None => {
+                    self.image_queued.remove(&path);
+                    self.image_fps.insert(path.clone(), (fp0, fp1));
+                    self.image_cache.insert(path, None);
+                }
+            }
+        }
+        // 分帧上传到图集：有后台解码路径时每帧限量，无窗口的同步路径一次性上传
+        let mut upload_budget = if self.image_wake.is_some() {
+            MAX_IMAGE_UPLOADS_PER_FRAME
+        } else {
+            usize::MAX
+        };
+        while upload_budget > 0 {
+            let Some((path, fp0, fp1, img)) = self.image_ready.pop_front() else {
+                break;
+            };
+            self.image_queued.remove(&path);
+            let slot = self.insert_decoded_image(&img);
+            self.image_fps.insert(path.clone(), (fp0, fp1));
+            self.image_cache.insert(path, Some(slot));
+            upload_budget -= 1;
+        }
+        let uploads_pending = !self.image_ready.is_empty();
+
+        let validate_images = self
+            .last_image_check
+            .is_none_or(|t| t.elapsed() >= Duration::from_millis(500));
+        if validate_images {
+            self.last_image_check = Some(Instant::now());
+        }
+        for &(path, watch) in &needed_paths {
+            if self.image_cache.contains_key(path) {
+                if !watch
+                    || !validate_images
+                    || self.image_fps.get(path) == Some(&image_file_fp(path))
+                {
+                    continue;
+                }
+                self.image_cache.remove(path);
+                self.image_fps.remove(path);
+            }
+            if self.image_queued.contains(path) || self.image_pending.contains_key(path) {
+                continue;
+            }
+            let fp = image_file_fp(path);
+            if self.image_wake.is_some() {
+                self.image_queued.insert(path.to_path_buf());
+                self.image_decode_queue
+                    .push_back((path.to_path_buf(), fp.0, fp.1));
+            } else {
+                self.image_fps.insert(path.to_path_buf(), fp);
+                let entry = decode_image_file(path).map(|img| self.insert_decoded_image(&img));
+                self.image_cache.insert(path.to_path_buf(), entry);
+            }
+        }
+        // 拉起后台解码：并发线程数有上限，剩余任务排队等待
+        while self.image_decoding < MAX_IMAGE_DECODE_THREADS
+            && let Some((path, fp0, fp1)) = self.image_decode_queue.pop_front()
+        {
+            if self.image_cache.contains_key(&path) {
+                self.image_queued.remove(&path);
+                continue;
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.image_pending.insert(path.clone(), (fp0, fp1, rx));
+            self.image_decoding += 1;
+            let wake = self.image_wake.clone();
+            std::thread::spawn(move || {
+                let img = decode_image_file(&path);
+                let _ = tx.send(img);
+                if let Some(wake) = wake {
+                    wake();
+                }
+            });
+        }
+        if uploads_pending && let Some(wake) = &self.image_wake {
+            wake();
+        }
+
+        // 上传图片实例（逻辑坐标 → 物理像素）：按图集页分组，同页实例连续一次 draw
+        for layer in 0..LAYER_COUNT {
+            let mut grouped: Vec<(usize, ImageInst)> = Vec::new();
+            for img in &scene.layers[layer].images {
+                let Some(Some(slot)) = self.image_cache.get(&img.path) else {
+                    continue;
+                };
+                grouped.push((
+                    slot.page,
+                    ImageInst {
+                        rect: [
+                            img.rect[0] * s,
+                            img.rect[1] * s,
+                            img.rect[2] * s,
+                            img.rect[3] * s,
+                        ],
+                        uv: slot.uv,
+                        clip: [
+                            img.clip[0] * s,
+                            img.clip[1] * s,
+                            img.clip[2] * s,
+                            img.clip[3] * s,
+                        ],
+                    },
+                ));
+            }
+            grouped.sort_by_key(|(page, _)| *page);
+            let insts: Vec<ImageInst> = grouped.iter().map(|(_, inst)| *inst).collect();
             let bytes: &[u8] = bytemuck::cast_slice(&insts);
             if self.image_caps[layer] < bytes.len() as u64 {
                 let size = shape_buf_size(bytes.len() as u64);
@@ -497,85 +846,18 @@ impl Gpu {
             if !bytes.is_empty() {
                 self.queue.write_buffer(&self.image_bufs[layer], 0, bytes);
             }
-        }
-        let paths: Vec<PathBuf> = scene
-            .layers
-            .iter()
-            .flat_map(|l| l.images.iter().map(|i| i.path.clone()))
-            .collect();
-        // 收取后台线程已解码完成的图片并创建 GPU 纹理（避免滚动时主线程解码卡顿）
-        let pending_keys: Vec<PathBuf> = self.image_pending.keys().cloned().collect();
-        for path in pending_keys {
-            let result = match self
-                .image_pending
-                .get(&path)
-                .map(|(_, _, rx)| rx.try_recv())
-            {
-                Some(Ok(res)) => Some(Ok(res)),
-                Some(Err(TryRecvError::Disconnected)) => Some(Err(())),
-                Some(Err(TryRecvError::Empty)) | None => None,
-            };
-            let Some(res) = result else {
-                continue;
-            };
-            let Some((fp0, fp1, _)) = self.image_pending.remove(&path) else {
-                continue;
-            };
-            self.image_fps.insert(path.clone(), (fp0, fp1));
-            let entry = res.ok().flatten().map(|img| {
-                create_image_bind_group(
-                    &self.device,
-                    &self.queue,
-                    &self.image_bgl,
-                    &self.sampler,
-                    &img,
-                )
-            });
-            self.image_cache.insert(path, entry);
-        }
-
-        let validate_images = self
-            .last_image_check
-            .is_none_or(|t| t.elapsed() >= Duration::from_millis(500));
-        if validate_images {
-            self.last_image_check = Some(Instant::now());
-        }
-        let mut seen_paths = std::collections::HashSet::new();
-        for path in paths {
-            if !seen_paths.insert(path.clone()) {
-                continue;
-            }
-            if self.image_cache.contains_key(&path) {
-                if !validate_images || self.image_fps.get(&path) == Some(&image_file_fp(&path)) {
-                    continue;
+            let mut ranges = Vec::new();
+            let mut start = 0usize;
+            while start < grouped.len() {
+                let page = grouped[start].0;
+                let mut end = start + 1;
+                while end < grouped.len() && grouped[end].0 == page {
+                    end += 1;
                 }
-                self.image_cache.remove(&path);
-                self.image_fps.remove(&path);
+                ranges.push((page, start as u32, (end - start) as u32));
+                start = end;
             }
-            if self.image_pending.contains_key(&path) {
-                continue;
-            }
-            let fp = image_file_fp(&path);
-            if let Some(wake) = self.image_wake.clone() {
-                let (tx, rx) = std::sync::mpsc::channel();
-                self.image_pending.insert(path.clone(), (fp.0, fp.1, rx));
-                let decode_path = path.clone();
-                std::thread::spawn(move || {
-                    let img = decode_image_file(&decode_path);
-                    let _ = tx.send(img);
-                    wake();
-                });
-            } else {
-                self.image_fps.insert(path.clone(), fp);
-                let entry = decode_image_bind_group(
-                    &self.device,
-                    &self.queue,
-                    &self.image_bgl,
-                    &self.sampler,
-                    &path,
-                );
-                self.image_cache.insert(path, entry);
-            }
+            self.image_draws[layer] = ranges;
         }
 
         // 准备文本
@@ -627,15 +909,15 @@ impl Gpu {
     pub fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, scene: &'a Scene) {
         for layer in 0..LAYER_COUNT {
             // 图片先画（正文底层），选区和文字再覆盖其上
-            let images = &scene.layers[layer].images;
-            if !images.is_empty() {
+            let ranges = &self.image_draws[layer];
+            if !ranges.is_empty() {
                 pass.set_pipeline(&self.image_pipeline);
                 pass.set_bind_group(0, &self.globals_bg, &[]);
                 pass.set_vertex_buffer(0, self.image_bufs[layer].slice(..));
-                for (i, img) in images.iter().enumerate() {
-                    if let Some(Some(bg)) = self.image_cache.get(&img.path) {
-                        pass.set_bind_group(1, bg, &[]);
-                        pass.draw(0..6, i as u32..i as u32 + 1);
+                for &(page, first, count) in ranges {
+                    if let Some(page) = self.image_pages.get(page) {
+                        pass.set_bind_group(1, &page.bind_group, &[]);
+                        pass.draw(0..6, first..first + count);
                     }
                 }
             }

@@ -158,19 +158,19 @@ pub(crate) fn make_buffer(
     buf
 }
 
-/// 测量透明公式占位字符的自然宽度，用于按目标像素宽度换算字距。
+/// 测量透明公式占位字符的自然宽度（零宽占位返回 0），用于按目标像素宽度换算字距。
 fn measure_placeholder(fs: &mut FontSystem, base: &BaseStyle, pal: &Palette) -> f32 {
     let attrs = attrs_for(base, TStyle::default(), None, pal);
     let mut buf = Buffer::new(fs, Metrics::new(base.size, base.line_height));
-    buf.set_text("\u{FFFC}", &attrs, Shaping::Advanced, None);
+    buf.set_text("\u{2060}", &attrs, Shaping::Advanced, None);
     buf.set_wrap(Wrap::None);
     buf.set_size(Some(2000.0), None);
     buf.shape_until_scroll(fs, false);
     buf.layout_runs()
         .next()
         .map(|r| r.line_w)
-        .filter(|w| w.is_finite() && *w > 0.0)
-        .unwrap_or(base.size)
+        .filter(|w| w.is_finite() && *w >= 0.0)
+        .unwrap_or(0.0)
 }
 
 pub(crate) fn buffer_height(buf: &Buffer, fallback: f32) -> f32 {

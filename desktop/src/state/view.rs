@@ -408,7 +408,7 @@ mod tests {
             m.src_end
         );
         assert!(
-            shown.contains('\u{FFFC}'),
+            shown.contains('\u{2060}'),
             "文本流中应有公式占位: {shown:?}"
         );
         assert!(!shown.contains('$'), "公式定界符应被折叠: {shown:?}");
@@ -437,7 +437,7 @@ mod tests {
         let mut glyph_w = None;
         for run in buf.layout_runs() {
             for g in run.glyphs {
-                if run.text.get(g.start..g.end) == Some("\u{FFFC}") {
+                if run.text.get(g.start..g.end) == Some("\u{2060}") {
                     glyph_w = Some(g.w);
                 }
             }
@@ -467,6 +467,34 @@ mod tests {
         assert!(
             shown.contains("\\frac{a}{"),
             "回退展示应保留源码: {shown:?}"
+        );
+    }
+
+    #[test]
+    fn formula_at_wrapped_line_end_keeps_placeholder_advance() {
+        let mut gpu = crate::render::create_headless_gpu();
+        let mut st = State::new();
+        st.window_size = (900.0, 350.0);
+        st.scale = 1.0;
+        let src = "第一行内容很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长的公式在行尾 $\\frac{a+b}{c+d}$ 后面还有文字";
+        st.docs[0] = Doc::from_text(1, None, src.into(), TextEncoding::Utf8);
+        st.ensure_layout(&mut gpu.font_system);
+        let lay = st.layout.as_ref().unwrap();
+        assert_eq!(lay.maths.len(), 1, "折行后公式仍应被放置: {:?}", lay.maths);
+        let t = &lay.texts[0];
+        let buf = &lay.buffers[t.buf];
+        let mut glyph_w = None;
+        for run in buf.layout_runs() {
+            for g in run.glyphs {
+                if run.text.get(g.start..g.end) == Some("\u{2060}") {
+                    glyph_w = Some(g.w);
+                }
+            }
+        }
+        assert!(
+            glyph_w.is_some_and(|w| (w - lay.maths[0].w).abs() < 2.0),
+            "行尾公式占位宽度应贴合公式: glyph={glyph_w:?}, math={}",
+            lay.maths[0].w
         );
     }
 

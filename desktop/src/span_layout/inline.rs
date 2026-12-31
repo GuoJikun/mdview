@@ -102,7 +102,9 @@ impl InlineOut {
         center: bool,
     ) {
         let dstart = self.text.len();
-        self.text.push('\u{FFFC}');
+        // WORD JOINER：不可见、零宽、禁则不断行，且没有可见字形位图（glyphon 跳过栅格化），
+        // 用它代替 U+FFFC 可避免大量透明公式占位把字形图集撑大后触发整页重栅格化。
+        self.text.push('\u{2060}');
         let dend = self.text.len();
         self.map.push(MapSeg {
             disp_start: dstart,

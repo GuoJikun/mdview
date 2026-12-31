@@ -112,7 +112,7 @@ pub(super) fn paint_document(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mu
             let my = origin_y + m.y;
             if rect_intersects([mx, my, m.w, m.h], doc_clip) {
                 p.scene
-                    .image(LAYER_BASE, m.path.clone(), mx, my, m.w, m.h, doc_clip);
+                    .image_static(LAYER_BASE, m.path.clone(), mx, my, m.w, m.h, doc_clip);
             }
         }
         let sel = doc.selection();
