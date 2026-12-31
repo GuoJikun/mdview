@@ -8,7 +8,7 @@
 
 ### 自绘桌面端（desktop）
 
-- 抽离通用界面 crate `ui`：把页面元素按 HTML 同名同义命名并移入独立 crate `crates/ui`——`Div`、`Button`、`Input`、`Checkbox`、`Select`、`Range`、`Kbd`、`Chip`，以及 `Row` / `Column` 顺序布局、`Header`（标题栏）、`Nav`（标签栏）、`Dialog`（模态框）布局；通过 `Canvas` trait 与桌面 `Painter` 解耦，桌面端各场景统一复用组件并保留原有命中区域；补布局组件回归测试
+- 抽离通用界面 crate `ui`：把页面元素按 HTML 同名同义命名并移入独立 crate `crates/ui`——`Div`、`Button`、`Input`、`Checkbox`、`Select`、`Range`、`Kbd`、`Chip`，以及 `Row` / `Column` 顺序布局、`Header`（标题栏）、`Nav`（标签栏）、`Dialog`（模态框）布局和 HTML Flexbox 子集（`crates/ui/src/flex.rs`：方向、换行、主轴/交叉轴对齐、`flex-grow` / `flex-shrink` / `flex-basis`、`justify-content` / `align-items` / `align-content`、`gap`、margin/padding）；通过 `Canvas` trait 与桌面 `Painter` 解耦，桌面端各场景统一复用组件并保留原有命中区域；补布局组件回归测试
 - 增强文档滚动条：浅 / 深主题改用专用滑块色（浅色下由近白 faint 改为 30% 黑，对比明显），悬停显示轨道底并把滑块加深到 55%；支持点击轨道居中跳转与按住滑块拖动（14px 轨道命中区 + 8px 滑块，避开右侧 6px 窗口缩放边），拖动时同步大纲高亮，失焦 / 移出窗口自动结束拖动；补滚动条几何与比例滚动测试
 - 优化输入响应：排版改为按块缓存（`BlockCache`，按块源码 + 样式键复用），打字时只重建源码变化的那一块，其余块复用已排版的 `Buffer` 与字形映射再按新块位置偏移拼装；`AppState::open_without_frames` 让自绘端跳过已成历史包袱的逐块 HTML 帧生成与 `Effect::Patch` 差集，输入只保留解析、停靠点表与块排版；补「未改动块复用、改动块重建、位置与从头构建一致」回归用例
 - 优化滚动卡顿：以前每次滚轮事件都会重跑整篇 cosmic-text 排版、深拷贝所有可见文本 Buffer，并重新排版标题栏 / 侧栏 / 状态栏文案；现在排版按输入键（文档 id / revision、模式、明暗、字体字号、宽度、路径）缓存，滚动、选区与悬停只在 `ensure_layout` 命中后重画场景；文档缓冲区改用 `Arc<Buffer>` 共享，界面文案字形加入 `UiTextCache`，只重复用不重复排版；补滚动复用排版 / 编辑触发重建回归用例

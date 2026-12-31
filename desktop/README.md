@@ -26,7 +26,7 @@
 - 运行日志：启动时通过 `support::init_logging_default` 初始化滚动日志（程序同级 `logs/`，不可写时回落用户目录；`mdview.log` 与 `error.log` 各按 1 MB × 5 滚动），帮助菜单提供「打开日志目录」；启动 / 自检 / 窗口创建关闭 / 单实例请求 / 文件打开保存导出重载 / 工作区增删改 / 图片插入 / 外部修改 / 崩溃恢复与自动保存错误均落盘
 - 渲染性能：排版按文档 id / revision、模式、主题、字体字号与宽度缓存，滚动 / 选区 / 悬停只重画场景；可见文档文本共享 `Arc<Buffer>`，界面文案字形由 `UiTextCache` 复用，避免每帧重排；输入时 `BlockCache` 只重建源码变化块，未改块复用并按新位置偏移，桌面端跳过旧式逐块 HTML 帧生成
 - 无头渲染：`--snap` 走离屏 wgpu 纹理，不创建窗口也能出 PNG
-- 模块结构：`main.rs` 仅保留入口；`state/` 放桌面状态与文件 / 工作区 / 查找 / 编辑 / 视图动作；`ui/` 放自绘界面（主场景、菜单、查找栏、弹窗、空状态），通用元素与布局放在独立 crate `crates/ui`（`Div` / `Button` / `Input` / `Checkbox` / `Select` / `Range` / `Kbd` / `Chip` 与 `Row` / `Column` / `Header` / `Nav` / `Dialog`）；`shell/` 放多窗口外壳、事件与键盘；文件读写编码、HTML 导出、工作区模型、查找替换算法分别复用 `crates/support`、`crates/markdown`、`crates/app`
+- 模块结构：`main.rs` 仅保留入口；`state/` 放桌面状态与文件 / 工作区 / 查找 / 编辑 / 视图动作；`ui/` 放自绘界面（主场景、菜单、查找栏、弹窗、空状态），通用元素与布局放在独立 crate `crates/ui`（`Div` / `Button` / `Input` / `Checkbox` / `Select` / `Range` / `Kbd` / `Chip` 与 `Row` / `Column` / `Header` / `Nav` / `Dialog`，以及 HTML Flexbox 子集 `Flex`）；`shell/` 放多窗口外壳、事件与键盘；文件读写编码、HTML 导出、工作区模型、查找替换算法分别复用 `crates/support`、`crates/markdown`、`crates/app`
 
 ### 自研所见即所得编辑器（核心）
 
