@@ -9,27 +9,17 @@ pub(crate) fn paint_menu(p: &mut Painter<'_>, s: &State, menu: MenuId, hits: &mu
     for it in &items {
         total_h += if it.sep { 9.0 } else { 26.0 };
     }
-    p.rrect(
-        LAYER_POPUP,
-        mx - 2.0,
-        my + 6.0,
-        width + 4.0,
-        total_h,
+    let popup = Rect::new(mx, my, width, total_h);
+    let div = Div::new(6.0, p.pal.tile_border, p.pal.control).shadow(
+        -2.0,
+        6.0,
+        4.0,
+        0.0,
         10.0,
         hexa(0x000000, 0.10),
     );
-    p.border_rect(
-        LAYER_POPUP,
-        mx,
-        my,
-        width,
-        total_h,
-        6.0,
-        1.0,
-        p.pal.tile_border,
-        p.pal.control,
-    );
-    hits.menu_popup = Rect::new(mx, my, width, total_h);
+    paint_div(p, LAYER_POPUP, popup, &div);
+    hits.menu_popup = popup;
     let mut y = my + 4.0;
     for (idx, it) in items.iter().enumerate() {
         if it.sep {
@@ -64,7 +54,7 @@ pub(crate) fn paint_menu(p: &mut Painter<'_>, s: &State, menu: MenuId, hits: &mu
             p.pal.text
         };
         if it.checked {
-            p.text_center_y(
+            let _ = p.text_center_y(
                 LAYER_POPUP,
                 "●",
                 mx + 10.0,
@@ -76,7 +66,7 @@ pub(crate) fn paint_menu(p: &mut Painter<'_>, s: &State, menu: MenuId, hits: &mu
                 None,
             );
         }
-        p.text_center_y(
+        let _ = p.text_center_y(
             LAYER_POPUP,
             it.label,
             mx + 30.0,
@@ -87,8 +77,8 @@ pub(crate) fn paint_menu(p: &mut Painter<'_>, s: &State, menu: MenuId, hits: &mu
             Family::SansSerif,
             None,
         );
-        if let Some(_) = it.sub {
-            p.text_center_y(
+        if it.sub.is_some() {
+            let _ = p.text_center_y(
                 LAYER_POPUP,
                 "›",
                 mx + width - 22.0,
@@ -101,7 +91,7 @@ pub(crate) fn paint_menu(p: &mut Painter<'_>, s: &State, menu: MenuId, hits: &mu
             );
         } else if !it.acc.is_empty() {
             let aw = p.measure(it.acc, 12.0, Weight::NORMAL, Family::SansSerif);
-            p.text_center_y(
+            let _ = p.text_center_y(
                 LAYER_POPUP,
                 it.acc,
                 mx + width - aw - 12.0,
@@ -182,27 +172,17 @@ pub(crate) fn paint_menu(p: &mut Painter<'_>, s: &State, menu: MenuId, hits: &mu
                 };
                 let has_sep = kind == SubKind::Recent && !s.recent.is_empty();
                 let sub_h = 8.0 + sub_items.len() as f32 * 26.0 + if has_sep { 9.0 } else { 0.0 };
-                p.rrect(
-                    LAYER_POPUP,
-                    sx - 2.0,
-                    sub_y + 6.0,
-                    188.0,
-                    sub_h,
+                let submenu = Rect::new(sx, sub_y, 184.0, sub_h);
+                let sub_div = Div::new(6.0, p.pal.tile_border, p.pal.control).shadow(
+                    -2.0,
+                    6.0,
+                    4.0,
+                    0.0,
                     10.0,
                     hexa(0x000000, 0.10),
                 );
-                p.border_rect(
-                    LAYER_POPUP,
-                    sx,
-                    sub_y,
-                    184.0,
-                    sub_h,
-                    6.0,
-                    1.0,
-                    p.pal.tile_border,
-                    p.pal.control,
-                );
-                hits.submenu = Rect::new(sx, sub_y, 184.0, sub_h);
+                paint_div(p, LAYER_POPUP, submenu, &sub_div);
+                hits.submenu = submenu;
                 let mut sy = sub_y + 4.0;
                 for (i, (label, action, checked, sep_before)) in sub_items.into_iter().enumerate() {
                     if has_sep && kind == SubKind::Recent && i == sub_items_len_recent(s) - 1 {
@@ -211,7 +191,7 @@ pub(crate) fn paint_menu(p: &mut Painter<'_>, s: &State, menu: MenuId, hits: &mu
                     }
                     let _ = sep_before;
                     if checked {
-                        p.text_center_y(
+                        let _ = p.text_center_y(
                             LAYER_POPUP,
                             "●",
                             sx + 10.0,
@@ -223,7 +203,7 @@ pub(crate) fn paint_menu(p: &mut Painter<'_>, s: &State, menu: MenuId, hits: &mu
                             None,
                         );
                     }
-                    p.text_center_y(
+                    let _ = p.text_center_y(
                         LAYER_POPUP,
                         &label,
                         sx + 30.0,

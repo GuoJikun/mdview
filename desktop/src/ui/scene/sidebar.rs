@@ -45,14 +45,19 @@ pub(super) fn paint_sidebar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut
                 ("reveal-root", "显"),
                 ("close", "×"),
             ];
-            let mut bx = g.sidebar_w - 4.0 - head_actions.len() as f32 * 18.0;
+            let mut actions = Row::new(
+                g.sidebar_w - 4.0 - head_actions.len() as f32 * 18.0,
+                top + 4.0,
+                20.0,
+                0.0,
+            );
             for (action, label) in head_actions {
-                let r = Rect::new(bx, top + 4.0, 18.0, 20.0);
-                p.text_center_y(
+                let r = actions.place(18.0);
+                let _ = p.text_center_y(
                     LAYER_BASE,
                     label,
-                    bx + 3.0,
-                    top + 14.0,
+                    r.x + 3.0,
+                    r.y + r.h * 0.5,
                     12.0,
                     Weight::NORMAL,
                     p.pal.text2,
@@ -60,44 +65,16 @@ pub(super) fn paint_sidebar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut
                     Some(clip_side),
                 );
                 hits.ws_head_buttons.push((action.to_string(), r));
-                bx += 18.0;
             }
             // 搜索框 + Aa
             let search_r = Rect::new(8.0, top + 31.0, g.sidebar_w - 8.0 - 28.0 - 4.0, 24.0);
-            p.border_rect(
-                LAYER_BASE,
-                search_r.x,
-                search_r.y,
-                search_r.w,
-                search_r.h,
-                5.0,
-                1.0,
-                if s.focus_field == FocusField::WorkspaceSearch {
-                    p.pal.accent
-                } else {
-                    p.pal.border
-                },
-                p.pal.control,
+            let search_field = Input::new(
+                &s.ws_search,
+                "搜索工作区",
+                s.focus_field == FocusField::WorkspaceSearch,
+                &p.pal,
             );
-            let query_shown = if s.ws_search.is_empty() {
-                "搜索工作区"
-            } else {
-                s.ws_search.as_str()
-            };
-            p.text(
-                LAYER_BASE,
-                query_shown,
-                search_r.x + 7.0,
-                search_r.y + 5.0,
-                12.0,
-                Weight::NORMAL,
-                if s.ws_search.is_empty() {
-                    p.pal.faint
-                } else {
-                    p.pal.text
-                },
-                Some([search_r.x + 4.0, search_r.y, search_r.w - 8.0, search_r.h]),
-            );
+            paint_input(p, LAYER_BASE, search_r, search_field);
             hits.ws_search = search_r;
             let case_r = Rect::new(g.sidebar_w - 28.0, top + 31.0, 22.0, 24.0);
             p.border_rect(
@@ -141,41 +118,18 @@ pub(super) fn paint_sidebar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut
             let mut y = rows_y;
             if let Some(inline) = &s.ws_inline {
                 let input_r = Rect::new(8.0, y + 1.0, OUTLINE_W - 16.0, 24.0);
-                p.border_rect(
-                    LAYER_BASE,
-                    input_r.x,
-                    input_r.y,
-                    input_r.w,
-                    input_r.h,
-                    4.0,
-                    1.0,
-                    p.pal.accent,
-                    p.pal.control,
-                );
                 let placeholder = match inline.kind {
                     WsInlineKind::Rename => "重命名",
                     WsInlineKind::NewFolder => "文件夹名…",
                     WsInlineKind::NewFile => "文件名…",
                 };
-                let (shown, color) = if inline.value.is_empty() {
-                    (placeholder, p.pal.faint)
-                } else {
-                    (inline.value.as_str(), p.pal.text)
-                };
-                p.text(
-                    LAYER_BASE,
-                    shown,
-                    input_r.x + 6.0,
-                    input_r.y + 5.0,
-                    12.0,
-                    Weight::NORMAL,
-                    color,
-                    Some([input_r.x + 3.0, input_r.y, input_r.w - 6.0, input_r.h]),
-                );
-                // 输入光标
-                let tw = p.measure(&inline.value, 12.0, Weight::NORMAL, Family::SansSerif);
-                let cx = (input_r.x + 6.0 + tw).min(input_r.x + input_r.w - 4.0);
-                p.rect(LAYER_BASE, cx, input_r.y + 5.0, 1.2, 14.0, p.pal.accent);
+                let field = Input::new(&inline.value, placeholder, true, &p.pal)
+                    .radius(4.0)
+                    .border(p.pal.accent)
+                    .pad_x(6.0)
+                    .clip_horizontal(3.0, 3.0)
+                    .caret(Some(CaretStyle::new(p.pal.accent, 1.2, 14.0)));
+                paint_input(p, LAYER_BASE, input_r, field);
                 hits.ws_inline_input = input_r;
                 y += 26.0;
                 rows_h = (rows_h - 26.0).max(12.0);
@@ -333,13 +287,13 @@ pub(super) fn paint_sidebar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut
                         },
                         Some([name_x - 2.0, ry, name_clip_w, 25.0]),
                     );
-                    let mut ax = actions_x;
+                    let mut ax = Row::new(actions_x, ry + 4.0, 18.0, 0.0);
                     for (action, label) in actions {
-                        let ar = Rect::new(ax, ry + 4.0, action_w, 18.0);
-                        p.text_center_y(
+                        let ar = ax.place(action_w);
+                        let _ = p.text_center_y(
                             LAYER_BASE,
                             label,
-                            ax + 1.0,
+                            ar.x + 1.0,
                             ry + 13.0,
                             10.5,
                             Weight::NORMAL,
@@ -353,7 +307,6 @@ pub(super) fn paint_sidebar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut
                             row.dir,
                             ar,
                         ));
-                        ax += action_w;
                     }
                     hits.ws_rows.push((row.clone(), r));
                     ry += 26.0;

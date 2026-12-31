@@ -8,7 +8,7 @@ pub(super) fn paint_contents(
     h: f32,
     hits: &mut UiHits,
 ) {
-    p.rrect(
+    let _ = p.rrect(
         LAYER_MODAL,
         x + 16.0,
         y + 54.0,
@@ -17,7 +17,7 @@ pub(super) fn paint_contents(
         12.0,
         p.pal.accent_soft,
     );
-    p.text_center_y(
+    let _ = p.text_center_y(
         LAYER_MODAL,
         "M↓",
         x + 25.0,
@@ -28,7 +28,7 @@ pub(super) fn paint_contents(
         Family::SansSerif,
         None,
     );
-    p.text(
+    let _ = p.text(
         LAYER_MODAL,
         APP_NAME,
         x + 72.0,
@@ -38,7 +38,7 @@ pub(super) fn paint_contents(
         p.pal.text,
         None,
     );
-    p.text(
+    let _ = p.text(
         LAYER_MODAL,
         "版本 0.3.0",
         x + 72.0,
@@ -48,7 +48,7 @@ pub(super) fn paint_contents(
         p.pal.text3,
         None,
     );
-    p.text(
+    let _ = p.text(
         LAYER_MODAL,
         "一个用 Rust 写内核的 Markdown 编辑器：",
         x + 16.0,
@@ -58,7 +58,7 @@ pub(super) fn paint_contents(
         p.pal.text2,
         None,
     );
-    p.text(
+    let _ = p.text(
         LAYER_MODAL,
         "文本、解析与排版都在 Rust 侧完成，窗口全部自绘。",
         x + 16.0,
@@ -70,16 +70,5 @@ pub(super) fn paint_contents(
     );
     let ok = Rect::new(x + w - 76.0, y + h - 44.0, 60.0, 28.0);
     hits.dialog.ok = ok;
-    p.rrect(LAYER_MODAL, ok.x, ok.y, ok.w, ok.h, 6.0, p.pal.accent);
-    p.text_center_y(
-        LAYER_MODAL,
-        "关闭",
-        ok.x + 16.0,
-        ok.y + 14.0,
-        12.0,
-        Weight::MEDIUM,
-        white(),
-        Family::SansSerif,
-        None,
-    );
+    paint_button(p, LAYER_MODAL, ok, Button::primary("关闭", 6.0));
 }

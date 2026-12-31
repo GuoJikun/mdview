@@ -1,0 +1,533 @@
+//! 可复用的基础界面元素：Div、Button、Input、Checkbox、Select、Range、Kbd 与 Chip。
+//!
+//! 元素命名尽量与 HTML 同名元素保持相同语义（Div / Button / Input / Select / Kbd 等），
+//! 没有直接对应标签的 Chip 沿用通用叫法。这里只负责“一个元素长什么样”，不包含业务
+//! 状态；命中区域仍由调用方登记，保证交互逻辑不受绘制重构影响。
+
+use glyphon::{Family, Weight};
+
+use crate::{Canvas, Rect, Rgba, hexa, theme::Palette, white};
+
+// ---- 面板 ------------------------------------------------------------------
+
+/// 浮层 / 弹窗的近似投影：偏移后的圆角矩形。
+#[derive(Clone, Copy)]
+pub struct Shadow {
+    pub dx: f32,
+    pub dy: f32,
+    pub grow_x: f32,
+    pub grow_y: f32,
+    pub radius: f32,
+    pub color: Rgba,
+}
+
+/// 带圆角、可选描边与投影的容器面板。
+#[derive(Clone, Copy)]
+pub struct Div {
+    pub radius: f32,
+    pub border: Rgba,
+    pub fill: Rgba,
+    pub border_width: f32,
+    pub shadow: Option<Shadow>,
+}
+
+impl Div {
+    pub fn new(radius: f32, border: Rgba, fill: Rgba) -> Self {
+        Self {
+            radius,
+            border,
+            fill,
+            border_width: 1.0,
+            shadow: None,
+        }
+    }
+
+    pub fn border_width(mut self, border_width: f32) -> Self {
+        self.border_width = border_width;
+        self
+    }
+
+    pub fn shadow(
+        mut self,
+        dx: f32,
+        dy: f32,
+        grow_x: f32,
+        grow_y: f32,
+        radius: f32,
+        color: Rgba,
+    ) -> Self {
+        self.shadow = Some(Shadow {
+            dx,
+            dy,
+            grow_x,
+            grow_y,
+            radius,
+            color,
+        });
+        self
+    }
+}
+
+pub fn paint_div<P: Canvas + ?Sized>(p: &mut P, layer: usize, r: Rect, div: &Div) {
+    if let Some(shadow) = div.shadow {
+        p.rrect(
+            layer,
+            r.x + shadow.dx,
+            r.y + shadow.dy,
+            r.w + shadow.grow_x,
+            r.h + shadow.grow_y,
+            shadow.radius,
+            shadow.color,
+        );
+    }
+    if div.border_width > 0.0 {
+        p.border_rect(
+            layer,
+            r.x,
+            r.y,
+            r.w,
+            r.h,
+            div.radius,
+            div.border_width,
+            div.border,
+            div.fill,
+        );
+    } else {
+        p.rrect(layer, r.x, r.y, r.w, r.h, div.radius, div.fill);
+    }
+}
+
+/// 模态弹窗统一的半透明遮罩。
+pub fn paint_backdrop<P: Canvas + ?Sized>(p: &mut P, layer: usize, w: f32, h: f32) {
+    p.rect(layer, 0.0, 0.0, w, h, hexa(0x000000, 0.32));
+}
+
+// ---- 按钮 ------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ButtonKind {
+    Primary,
+    Secondary,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ButtonAlign {
+    Center,
+    Left,
+}
+
+#[derive(Clone, Copy)]
+pub struct Button<'a> {
+    pub label: &'a str,
+    pub kind: ButtonKind,
+    pub radius: f32,
+    pub font_size: f32,
+    pub weight: Weight,
+    pub align: ButtonAlign,
+    pub pad_x: f32,
+    pub border: Option<Rgba>,
+    pub clip: Option<[f32; 4]>,
+}
+
+impl<'a> Button<'a> {
+    pub fn primary(label: &'a str, radius: f32) -> Self {
+        Self {
+            label,
+            kind: ButtonKind::Primary,
+            radius,
+            font_size: 12.0,
+            weight: Weight::MEDIUM,
+            align: ButtonAlign::Center,
+            pad_x: 14.0,
+            border: None,
+            clip: None,
+        }
+    }
+
+    pub fn secondary(label: &'a str, radius: f32) -> Self {
+        Self {
+            label,
+            kind: ButtonKind::Secondary,
+            radius,
+            font_size: 12.0,
+            weight: Weight::NORMAL,
+            align: ButtonAlign::Center,
+            pad_x: 14.0,
+            border: None,
+            clip: None,
+        }
+    }
+
+    pub fn font_size(mut self, size: f32) -> Self {
+        self.font_size = size;
+        self
+    }
+
+    pub fn weight(mut self, weight: Weight) -> Self {
+        self.weight = weight;
+        self
+    }
+
+    pub fn align(mut self, align: ButtonAlign) -> Self {
+        self.align = align;
+        self
+    }
+
+    pub fn pad_x(mut self, pad_x: f32) -> Self {
+        self.pad_x = pad_x;
+        self
+    }
+
+    pub fn border(mut self, border: Rgba) -> Self {
+        self.border = Some(border);
+        self
+    }
+
+    pub fn clip(mut self, clip: Option<[f32; 4]>) -> Self {
+        self.clip = clip;
+        self
+    }
+}
+
+pub fn paint_button<P: Canvas + ?Sized>(p: &mut P, layer: usize, r: Rect, btn: Button<'_>) {
+    let pal = *p.palette();
+    let fg = match btn.kind {
+        ButtonKind::Primary => {
+            p.rrect(layer, r.x, r.y, r.w, r.h, btn.radius, pal.accent);
+            white()
+        }
+        ButtonKind::Secondary => {
+            let border = btn.border.unwrap_or(pal.hairline);
+            p.border_rect(
+                layer,
+                r.x,
+                r.y,
+                r.w,
+                r.h,
+                btn.radius,
+                1.0,
+                border,
+                pal.control,
+            );
+            pal.text
+        }
+    };
+    let text_x = match btn.align {
+        ButtonAlign::Left => r.x + btn.pad_x,
+        ButtonAlign::Center => {
+            let tw = p.measure(btn.label, btn.font_size, btn.weight, Family::SansSerif);
+            r.x + (r.w - tw) * 0.5
+        }
+    };
+    let _ = p.text_center_y(
+        layer,
+        btn.label,
+        text_x,
+        r.y + r.h * 0.5,
+        btn.font_size,
+        btn.weight,
+        fg,
+        Family::SansSerif,
+        btn.clip,
+    );
+}
+
+// ---- 输入框 ----------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum InputAlign {
+    Top,
+    Center,
+}
+
+#[derive(Clone, Copy)]
+pub struct CaretStyle {
+    pub color: Rgba,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl CaretStyle {
+    pub fn new(color: Rgba, width: f32, height: f32) -> Self {
+        Self {
+            color,
+            width,
+            height,
+        }
+    }
+}
+
+pub struct Input<'a> {
+    pub value: &'a str,
+    pub placeholder: &'a str,
+    pub focused: bool,
+    pub radius: f32,
+    pub fill: Rgba,
+    pub border: Rgba,
+    pub focus_border: Rgba,
+    pub text_color: Rgba,
+    pub placeholder_color: Rgba,
+    pub font_size: f32,
+    pub weight: Weight,
+    pub pad_x: f32,
+    pub clip_left: f32,
+    pub clip_right: f32,
+    pub align: InputAlign,
+    pub caret: Option<CaretStyle>,
+}
+
+impl<'a> Input<'a> {
+    pub fn new(value: &'a str, placeholder: &'a str, focused: bool, pal: &Palette) -> Self {
+        Self {
+            value,
+            placeholder,
+            focused,
+            radius: 5.0,
+            fill: pal.control,
+            border: pal.border,
+            focus_border: pal.accent,
+            text_color: pal.text,
+            placeholder_color: pal.faint,
+            font_size: 12.0,
+            weight: Weight::NORMAL,
+            pad_x: 7.0,
+            clip_left: 4.0,
+            clip_right: 4.0,
+            align: InputAlign::Top,
+            caret: None,
+        }
+    }
+
+    pub fn radius(mut self, radius: f32) -> Self {
+        self.radius = radius;
+        self
+    }
+
+    pub fn fill(mut self, fill: Rgba) -> Self {
+        self.fill = fill;
+        self
+    }
+
+    pub fn border(mut self, border: Rgba) -> Self {
+        self.border = border;
+        self
+    }
+
+    pub fn focus_border(mut self, focus_border: Rgba) -> Self {
+        self.focus_border = focus_border;
+        self
+    }
+
+    pub fn text_color(mut self, text_color: Rgba) -> Self {
+        self.text_color = text_color;
+        self
+    }
+
+    pub fn placeholder_color(mut self, placeholder_color: Rgba) -> Self {
+        self.placeholder_color = placeholder_color;
+        self
+    }
+
+    pub fn pad_x(mut self, pad_x: f32) -> Self {
+        self.pad_x = pad_x;
+        self
+    }
+
+    pub fn clip_horizontal(mut self, left: f32, right: f32) -> Self {
+        self.clip_left = left;
+        self.clip_right = right;
+        self
+    }
+
+    pub fn align(mut self, align: InputAlign) -> Self {
+        self.align = align;
+        self
+    }
+
+    pub fn caret(mut self, caret: Option<CaretStyle>) -> Self {
+        self.caret = caret;
+        self
+    }
+}
+
+pub fn paint_input<P: Canvas + ?Sized>(p: &mut P, layer: usize, r: Rect, field: Input<'_>) {
+    let border = if field.focused {
+        field.focus_border
+    } else {
+        field.border
+    };
+    p.border_rect(
+        layer,
+        r.x,
+        r.y,
+        r.w,
+        r.h,
+        field.radius,
+        1.0,
+        border,
+        field.fill,
+    );
+    let (shown, color) = if field.value.is_empty() {
+        (field.placeholder, field.placeholder_color)
+    } else {
+        (field.value, field.text_color)
+    };
+    let clip = Some([
+        r.x + field.clip_left,
+        r.y,
+        (r.w - field.clip_left - field.clip_right).max(1.0),
+        r.h,
+    ]);
+    match field.align {
+        InputAlign::Top => {
+            let _ = p.text(
+                layer,
+                shown,
+                r.x + field.pad_x,
+                r.y + 5.0,
+                field.font_size,
+                field.weight,
+                color,
+                clip,
+            );
+        }
+        InputAlign::Center => {
+            let _ = p.text_center_y(
+                layer,
+                shown,
+                r.x + field.pad_x,
+                r.y + r.h * 0.5,
+                field.font_size,
+                field.weight,
+                color,
+                Family::SansSerif,
+                clip,
+            );
+        }
+    }
+    if let Some(caret) = field.caret {
+        let tw = p.measure(
+            field.value,
+            field.font_size,
+            field.weight,
+            Family::SansSerif,
+        );
+        let x = (r.x + field.pad_x + tw).min(r.x + r.w - 4.0);
+        let y = match field.align {
+            InputAlign::Top => r.y + 5.0,
+            InputAlign::Center => r.y + (r.h - caret.height) * 0.5,
+        };
+        p.rect(layer, x, y, caret.width, caret.height, caret.color);
+    }
+}
+
+// ---- 其他小元素 ------------------------------------------------------------
+
+pub fn paint_checkbox<P: Canvas + ?Sized>(p: &mut P, layer: usize, r: Rect, checked: bool) {
+    let pal = *p.palette();
+    p.border_rect(
+        layer,
+        r.x,
+        r.y,
+        r.w,
+        r.h,
+        4.0,
+        1.0,
+        pal.border,
+        if checked { pal.accent } else { pal.control },
+    );
+    if checked {
+        let _ = p.text_center_y(
+            layer,
+            "✓",
+            r.x + 5.0,
+            r.y + r.h * 0.5,
+            12.0,
+            Weight::BOLD,
+            white(),
+            Family::SansSerif,
+            None,
+        );
+    }
+}
+
+/// 下拉选择框的只读外观。
+pub fn paint_select<P: Canvas + ?Sized>(p: &mut P, layer: usize, r: Rect, label: &str) {
+    let pal = *p.palette();
+    p.border_rect(layer, r.x, r.y, r.w, r.h, 5.0, 1.0, pal.border, pal.control);
+    let _ = p.text(
+        layer,
+        label,
+        r.x + 8.0,
+        r.y + 5.0,
+        12.0,
+        Weight::NORMAL,
+        pal.text,
+        None,
+    );
+}
+
+/// 滑轨：先画底轨，再按比例叠强调色进度。
+pub fn paint_range<P: Canvas + ?Sized>(p: &mut P, layer: usize, r: Rect, ratio: f32) {
+    let pal = *p.palette();
+    p.rect(layer, r.x, r.y, r.w, r.h, pal.border);
+    let ratio = ratio.clamp(0.0, 1.0);
+    if ratio > 0.0 {
+        p.rect(layer, r.x, r.y, r.w * ratio, r.h, pal.accent);
+    }
+}
+
+/// 键盘快捷键帽：快捷键一览里的 `Ctrl+S` 这类小键帽。
+pub fn paint_kbd<P: Canvas + ?Sized>(p: &mut P, layer: usize, x: f32, y: f32, keys: &str) -> f32 {
+    let pal = *p.palette();
+    let w = p.measure(keys, 11.0, Weight::NORMAL, Family::Monospace) + 12.0;
+    p.border_rect(layer, x, y, w, 20.0, 4.0, 1.0, pal.border, pal.control);
+    let _ = p.text_center_y(
+        layer,
+        keys,
+        x + 6.0,
+        y + 10.0,
+        11.0,
+        Weight::NORMAL,
+        pal.text,
+        Family::Monospace,
+        None,
+    );
+    w
+}
+
+/// 行内小标签，可用于按钮右侧的快捷键提示。
+pub fn paint_chip<P: Canvas + ?Sized>(
+    p: &mut P,
+    layer: usize,
+    x: f32,
+    y: f32,
+    text: &str,
+    primary: bool,
+) -> f32 {
+    let pal = *p.palette();
+    let (size, weight) = (11.0, Weight::NORMAL);
+    let w = p.measure(text, size, weight, Family::Monospace);
+    let box_w = w + 12.0;
+    let h = 19.0;
+    let border = if primary {
+        white().with_a(0.35)
+    } else {
+        pal.border
+    };
+    let fg = if primary { white() } else { pal.muted };
+    let fill = if primary { pal.accent } else { pal.control };
+    p.border_rect(layer, x, y, box_w, h, 4.0, 1.0, border, fill);
+    let _ = p.text_center_y(
+        layer,
+        text,
+        x + 6.0,
+        y + h * 0.5,
+        size,
+        weight,
+        fg,
+        Family::Monospace,
+        None,
+    );
+    box_w
+}

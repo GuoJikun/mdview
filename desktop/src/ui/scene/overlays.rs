@@ -27,8 +27,10 @@ pub(super) fn paint_overlays(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mu
         let w = (tw + 28.0).max(80.0).min(g.w - 32.0);
         let x = (g.w - w) * 0.5;
         let y = (g.h - 64.0 - 30.0).max(TITLE_H);
-        p.rrect(LAYER_POPUP, x, y, w, 30.0, 6.0, p.pal.toast_bg);
-        p.text_center_y(
+        let toast = Rect::new(x, y, w, 30.0);
+        let div = Div::new(6.0, p.pal.toast_bg, p.pal.toast_bg).border_width(0.0);
+        paint_div(p, LAYER_POPUP, toast, &div);
+        let _ = p.text_center_y(
             LAYER_POPUP,
             &s.toast,
             x + 14.0,

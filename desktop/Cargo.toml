@@ -19,5 +19,6 @@ pulldown-cmark = "0.13"
 markdown = { workspace = true }
 app = { workspace = true }
 support = { workspace = true }
+ui = { workspace = true }
 log = { workspace = true }
 window-vibrancy = "0.8"

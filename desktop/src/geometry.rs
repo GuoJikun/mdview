@@ -1,21 +1,7 @@
 use crate::model::*;
 use crate::state::State;
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Rect {
-    pub(crate) x: f32,
-    pub(crate) y: f32,
-    pub(crate) w: f32,
-    pub(crate) h: f32,
-}
 
-impl Rect {
-    pub(crate) fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
-        Self { x, y, w, h }
-    }
-    pub(crate) fn hit(&self, p: (f32, f32)) -> bool {
-        p.0 >= self.x && p.0 <= self.x + self.w && p.1 >= self.y && p.1 <= self.y + self.h
-    }
-}
+pub(crate) use ui::Rect;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Geom {

@@ -6,6 +6,7 @@ members = [
   "crates/markdown",
   "crates/app",
   "crates/cli",
+  "crates/ui",
   "src-tauri",
   "desktop",
 ]
@@ -24,6 +25,7 @@ core = { path = "crates/core" }
 support = { path = "crates/support" }
 markdown = { path = "crates/markdown" }
 app = { path = "crates/app" }
+ui = { path = "crates/ui" }
 ropey = "1"
 pulldown-cmark = "0.13"
 thiserror = "2"

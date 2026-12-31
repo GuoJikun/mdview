@@ -14,6 +14,8 @@ use crate::state::*;
 use app::workspace;
 use support::TextEncoding;
 
+use ui::{Canvas, components::*, layout::*};
+
 mod dialogs;
 mod empty;
 mod findbar;
@@ -359,47 +361,57 @@ impl<'a> Painter<'a> {
         let top = cy - Self::line_h(size) * 0.5;
         self.text_at(layer, text, x, top, size, weight, color, family, clip)
     }
+}
 
-    pub(crate) fn chip(&mut self, layer: usize, x: f32, y: f32, text: &str, primary: bool) -> f32 {
-        let (size, weight) = (11.0, Weight::NORMAL);
-        let w = self.measure(text, size, weight, Family::Monospace);
-        let box_w = w + 12.0;
-        let h = 19.0;
-        let border = if primary {
-            white().with_a(0.35)
-        } else {
-            self.pal.border
-        };
-        let fg = if primary { white() } else { self.pal.muted };
-        self.rrect(layer, x, y, box_w, h, 4.0, Rgba::new(0.0, 0.0, 0.0, 0.0));
-        self.scene.rounded_rect(
-            layer,
-            x,
-            y,
-            box_w,
-            h,
-            4.0,
-            Rgba::new(0.0, 0.0, 0.0, 0.0).to_array(),
-        );
-        // 细边框：外框 + 内填充
-        let fill = if primary {
-            self.pal.accent
-        } else {
-            self.pal.control
-        };
-        self.border_rect(layer, x, y, box_w, h, 4.0, 1.0, border, fill);
-        self.text_center_y(
-            layer,
-            text,
-            x + 6.0,
-            y + h * 0.5,
-            size,
-            weight,
-            fg,
-            Family::Monospace,
-            None,
-        );
-        box_w
+impl Canvas for Painter<'_> {
+    fn palette(&self) -> &Palette {
+        &self.pal
+    }
+
+    fn rect(&mut self, layer: usize, x: f32, y: f32, w: f32, h: f32, color: Rgba) {
+        Painter::rect(self, layer, x, y, w, h, color);
+    }
+
+    fn line(&mut self, layer: usize, x1: f32, y1: f32, x2: f32, y2: f32, width: f32, color: Rgba) {
+        Painter::line(self, layer, x1, y1, x2, y2, width, color);
+    }
+
+    fn rrect(&mut self, layer: usize, x: f32, y: f32, w: f32, h: f32, radius: f32, color: Rgba) {
+        Painter::rrect(self, layer, x, y, w, h, radius, color);
+    }
+
+    fn border_rect(
+        &mut self,
+        layer: usize,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        border_width: f32,
+        border: Rgba,
+        fill: Rgba,
+    ) {
+        Painter::border_rect(self, layer, x, y, w, h, radius, border_width, border, fill);
+    }
+
+    fn text_at(
+        &mut self,
+        layer: usize,
+        text: &str,
+        x: f32,
+        y: f32,
+        size: f32,
+        weight: Weight,
+        color: Rgba,
+        family: Family<'static>,
+        clip: Option<[f32; 4]>,
+    ) -> f32 {
+        Painter::text_at(self, layer, text, x, y, size, weight, color, family, clip)
+    }
+
+    fn measure(&mut self, text: &str, size: f32, weight: Weight, family: Family<'static>) -> f32 {
+        Painter::measure(self, text, size, weight, family)
     }
 }
 

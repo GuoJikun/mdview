@@ -1,0 +1,16 @@
+//! 自绘桌面端的通用界面组件与布局组件。
+//!
+//! 这个 crate 不依赖具体应用状态：只定义几何、主题色、绘制画布抽象，以及可复用的
+//! Div / Button / Input / Checkbox / Select / Range / Kbd / Chip 等元素和 Row / Column
+//! 顺序布局、Header（对应 `<header>`）/ Nav（对应 `<nav>`）/ Dialog（对应 `<dialog>`）
+//! 布局。桌面端通过实现 [`Canvas`] 把场景绘制接入这些组件。
+
+mod canvas;
+pub mod components;
+mod geometry;
+pub mod layout;
+pub mod theme;
+
+pub use canvas::Canvas;
+pub use geometry::Rect;
+pub use theme::{Palette, Rgba, gc, hex, hexa, white};

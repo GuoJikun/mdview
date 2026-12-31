@@ -51,46 +51,25 @@ pub(super) fn paint_contents(
             ],
         ),
     ];
-    let mut col_x = [x + 16.0, x + w * 0.5 + 10.0];
+    let col_x = [x + 16.0, x + w * 0.5 + 10.0];
     for (gi, (gname, items)) in groups.iter().enumerate() {
         let cx = col_x[gi % 2];
-        let mut gy = y + 54.0 + (gi / 2) as f32 * 220.0;
-        p.text(
+        let mut col = Column::new(cx, y + 54.0 + (gi / 2) as f32 * 220.0, 0.0, 0.0);
+        let _ = p.text(
             LAYER_MODAL,
             gname,
             cx,
-            gy,
+            col.y(),
             12.0,
             Weight::SEMIBOLD,
             p.pal.muted,
             None,
         );
-        gy += 24.0;
+        col.skip(24.0);
         for (keys, label) in items.iter() {
-            let kw = p.measure(keys, 11.0, Weight::NORMAL, Family::Monospace) + 12.0;
-            p.border_rect(
-                LAYER_MODAL,
-                cx,
-                gy,
-                kw,
-                20.0,
-                4.0,
-                1.0,
-                p.pal.border,
-                p.pal.control,
-            );
-            p.text_center_y(
-                LAYER_MODAL,
-                keys,
-                cx + 6.0,
-                gy + 10.0,
-                11.0,
-                Weight::NORMAL,
-                p.pal.text,
-                Family::Monospace,
-                None,
-            );
-            p.text_center_y(
+            let gy = col.y();
+            let _ = paint_kbd(p, LAYER_MODAL, cx, gy, keys);
+            let _ = p.text_center_y(
                 LAYER_MODAL,
                 label,
                 cx + 140.0,
@@ -101,22 +80,10 @@ pub(super) fn paint_contents(
                 Family::SansSerif,
                 None,
             );
-            gy += 28.0;
+            col.skip(28.0);
         }
     }
     let ok = Rect::new(x + w - 80.0, y + h - 44.0, 64.0, 28.0);
     hits.dialog.ok = ok;
-    p.rrect(LAYER_MODAL, ok.x, ok.y, ok.w, ok.h, 6.0, p.pal.accent);
-    p.text_center_y(
-        LAYER_MODAL,
-        "知道了",
-        ok.x + 10.0,
-        ok.y + 14.0,
-        12.0,
-        Weight::MEDIUM,
-        white(),
-        Family::SansSerif,
-        None,
-    );
-    let _ = &mut col_x;
+    paint_button(p, LAYER_MODAL, ok, Button::primary("知道了", 6.0));
 }

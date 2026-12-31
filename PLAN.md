@@ -76,11 +76,12 @@ crates/
   markdown/  解析与投影：split / project / block / sourcemap / layout / preview / export / highlight
   support/   运行期基础设施：logging（滚动落盘）/ error（AppError）/ text（编码）/ fs（原子写与文本读写）
   app/       状态机：AppState / Message / update / Effect + ports trait / find（查找替换）/ workspace（工作区模型与搜索）
+  ui/        通用自绘组件：几何 Rect / 主题色板 / Canvas trait / Div·Button·Input·Checkbox·Select·Range·Kbd·Chip 元素 / Row·Column·Header·Nav·Dialog 布局
   cli/       无头入口（二进制名 mdview），验证内核链路
 desktop/     自绘桌面端（crate mdview-gpu）：窗口、GPU 渲染、排版、交互、桌面状态与界面
 ```
 
-依赖方向：`cli → app → markdown → core`，`app → support`，`desktop → app / markdown / support`。**`core` 不得依赖 `markdown`**。
+依赖方向：`cli → app → markdown → core`，`app → support`，`desktop → app / markdown / support / ui`。**`core` 不得依赖 `markdown`**。
 
 > 注意：`core` 包名与 sysroot 的 `core` 同名，不能使用会展开 `::core::...` 的派生宏；`CoreError` 手写 `Display` / `Error`。直接依赖 `core` 的 crate 也要留意派生宏展开冲突。
 
@@ -103,16 +104,16 @@ desktop/     自绘桌面端（crate mdview-gpu）：窗口、GPU 渲染、排�
 | `backdrop.rs` | 原生半透明底材：Windows 11 Mica / macOS vibrancy，不可用时返回失败由绘制层回退纯色 |
 | `model.rs` | 桌面端共享类型：`Mode` / `Prefs` / `Doc`（`AppState` 包装）/ 确认框状态 / `AppEvent` 等 |
 | `menu.rs` | 菜单模型与 `menu_items`（含快捷键文案） |
-| `geometry.rs` | 逻辑几何：`Rect` / `Geom` / `geom` / 列号计算 |
+| `geometry.rs` | 应用几何：复用 `ui::Rect`，提供 `Geom` / `geom` 与列号计算 |
 | `state/mod.rs` | `State` 字段与核心方法（布局重建、Toast、持久化同步、外部修改、自动备份、恢复） |
 | `state/files.rs` | 打开 / 保存 / 另存 / 重新加载 / 导出 / 插入图片 / 标签生命周期 |
 | `state/workspace_ops.rs` | 工作区目录树、搜索、行内新建 / 重命名 / 删除 |
 | `state/find.rs` | 查找栏开关、命中跳转、替换单个 / 全部、选区查找（算法在 `app::find`） |
 | `state/edit_ops.rs` | 回车 / 退格 / Tab / 表格 / 行内格式 / 插入块 / 剪贴板 |
 | `state/view.rs` | 滚动、大纲同步、命中测试、词范围、光标可见 |
-| `ui/mod.rs` | `Painter` / `UiHits` / `FindHits` 等界面绘制基础设施并导出各绘制函数 |
-| `ui/scene.rs` | `paint_scene` 主场景与裁剪几何辅助（标题栏 / 标签 / 侧栏 / 正文 / 状态栏） |
-| `ui/chrome` 合并说明 | 其余绘制拆在 `ui/findbar.rs` / `ui/menu.rs` / `ui/dialogs.rs` / `ui/empty.rs` |
+| `ui/mod.rs` | `Painter` / `UiHits` / `FindHits` 等界面绘制基础设施，实现 `ui::Canvas` 并导出各绘制函数 |
+| `ui/scene/` | `paint_scene` 主场景与裁剪几何辅助（chrome / sidebar / document / overlays），复用 `ui` crate 的组件与布局 |
+| `ui/findbar.rs`、`ui/menu.rs`、`ui/dialogs/`、`ui/empty.rs` | 查找栏 / 菜单弹层 / 弹窗 / 空状态绘制，统一复用 `ui` crate 的 `Div` / `Button` / `Input` / `Row` / `Dialog` 等 |
 | `shell/mod.rs` | 多窗口根 `App`、`WindowApp` 字段、`ApplicationHandler` 路由、单实例轮询、`run_application` |
 | `shell/window.rs` | 单窗口创建 / 重绘 / 周期任务 / 配置与窗口状态持久化 / 动作分发 |
 | `shell/events.rs` | 窗口事件、鼠标、滚轮、IME |
@@ -126,7 +127,7 @@ desktop/     自绘桌面端（crate mdview-gpu）：窗口、GPU 渲染、排�
 | `edit.rs` | 源码视图缩进、表格与旧纯函数（自检仍用） |
 | `images.rs` | 图片路径解析、解码与缓存 |
 | `persist.rs` | 偏好 / 最近打开 / 工作区 / 崩溃备份持久化（纯文本，无额外序列化依赖） |
-| `theme.rs` | 明暗主题色板（sRGB → 线性） |
+| `theme.rs` | 重导出 `ui` crate 的明暗主题色板与颜色工具（sRGB → 线性） |
 | `plugins/single_instance.rs` | 单实例文件锁与本地请求目录（跨进程打开文件 / 聚焦窗口） |
 | `plugins/window_state.rs` | 主窗口位置 / 大小 / 最大化缓存（独立 `window-state.txt`，原子写入与夹紧校验） |
 

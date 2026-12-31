@@ -4,22 +4,31 @@ pub(super) fn paint_titlebar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mu
     // 标题栏
     p.rect(LAYER_BASE, 0.0, 0.0, g.w, g.title_h, p.pal.chrome.clone());
     p.rect(LAYER_BASE, 0.0, g.title_h - 1.0, g.w, 1.0, p.pal.hairline);
+    let anchors: Vec<f32> = MENU_ORDER.iter().map(|m| menu_anchor_x(*m)).collect();
+    let layout = Header::new(g.w, TITLE_H, &anchors);
     // Logo
-    p.rrect(LAYER_BASE, 10.0, 7.0, 16.0, 16.0, 4.0, hex(0x4f7df7));
-    p.text_center_y(
+    let logo = layout.logo;
+    p.rrect(
+        LAYER_BASE,
+        logo.x,
+        logo.y,
+        logo.w,
+        logo.h,
+        4.0,
+        hex(0x4f7df7),
+    );
+    let _ = p.text_center_y(
         LAYER_BASE,
         "M",
-        13.5,
-        15.0,
+        logo.x + 3.5,
+        logo.y + logo.h * 0.5,
         10.0,
         Weight::BOLD,
         white(),
         Family::SansSerif,
         None,
     );
-    for menu in MENU_ORDER {
-        let ax = menu_anchor_x(menu);
-        let r = Rect::new(ax, 2.0, 40.0, 26.0);
+    for (menu, r) in MENU_ORDER.iter().copied().zip(layout.menus.iter().copied()) {
         if s.menu_open == Some(menu) {
             p.rrect(LAYER_BASE, r.x, r.y, r.w, r.h, 4.0, p.pal.accent_soft);
         }
@@ -28,11 +37,11 @@ pub(super) fn paint_titlebar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mu
         } else {
             p.pal.text
         };
-        p.text_center_y(
+        let _ = p.text_center_y(
             LAYER_BASE,
             menu_label(menu),
-            ax + 8.0,
-            15.0,
+            r.x + 8.0,
+            r.y + r.h * 0.5,
             12.0,
             Weight::NORMAL,
             color,
@@ -45,26 +54,29 @@ pub(super) fn paint_titlebar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mu
     // 居中标题
     let title = s.window_title();
     let title_w = p.measure(&title, 14.0, Weight::SEMIBOLD, Family::SansSerif);
-    let left_w = 36.0 + MENU_ORDER.len() as f32 * 42.0;
+    let left_w = layout.title_clip.x;
     let center_x = left_w + (g.w - left_w - 138.0 - title_w) * 0.5;
-    p.text_center_y(
+    let _ = p.text_center_y(
         LAYER_BASE,
         &title,
         center_x.max(left_w + 8.0),
-        15.0,
+        TITLE_H * 0.5,
         14.0,
         Weight::SEMIBOLD,
         p.pal.text,
         Family::SansSerif,
-        Some([left_w, 0.0, (g.w - left_w - 138.0).max(40.0), TITLE_H]),
+        Some([
+            layout.title_clip.x,
+            layout.title_clip.y,
+            layout.title_clip.w,
+            layout.title_clip.h,
+        ]),
     );
 
     // 窗口按钮
-    let ctl_y = 0.0;
-    let ctl_x = g.w - 138.0;
-    let min_r = Rect::new(ctl_x, ctl_y, 46.0, TITLE_H);
-    let max_r = Rect::new(ctl_x + 46.0, ctl_y, 46.0, TITLE_H);
-    let close_r = Rect::new(ctl_x + 92.0, ctl_y, 46.0, TITLE_H);
+    let min_r = layout.min;
+    let max_r = layout.max;
+    let close_r = layout.close;
     // 悬停底色：最小化 / 最大化用主题弱高亮，关闭用系统红底白叉。
     if s.hover_title == Some(TitleButton::Min) {
         p.rect(LAYER_BASE, min_r.x, min_r.y, min_r.w, min_r.h, p.pal.hover);
@@ -83,10 +95,18 @@ pub(super) fn paint_titlebar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mu
             p.pal.tb_close_hover,
         );
     }
-    p.rrect(LAYER_BASE, min_r.x + 16.0, 15.0, 13.0, 1.4, 0.7, p.pal.text);
+    p.rrect(
+        LAYER_BASE,
+        min_r.x + 16.0,
+        min_r.y + min_r.h * 0.5,
+        13.0,
+        1.4,
+        0.7,
+        p.pal.text,
+    );
     // 最大化图标用四条细线画成空心方框，悬停底色不会被内部填充盖掉。
     let mx = max_r.x + 16.0;
-    let my = 8.5;
+    let my = max_r.y + 8.5;
     let mw = 13.0;
     let bw = 1.2;
     p.rect(LAYER_BASE, mx, my, mw, bw, p.pal.text);
@@ -95,7 +115,7 @@ pub(super) fn paint_titlebar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mu
     p.rect(LAYER_BASE, mx + mw - bw, my, bw, mw, p.pal.text);
     // close X：与最小化 / 最大化同尺寸的 13×13 线条图标，不再用字号偏大的文字字形
     let cx = close_r.x + 16.0 + 6.5;
-    let cy = 15.0;
+    let cy = close_r.y + close_r.h * 0.5;
     let xcol = if close_hover { white() } else { p.pal.text };
     let half = 6.5;
     p.line(
@@ -124,55 +144,58 @@ pub(super) fn paint_titlebar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mu
 pub(super) fn paint_tabs(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut UiHits) {
     // 标签栏
     if g.show_tabs {
-        let y0 = g.title_h;
-        p.rect(LAYER_BASE, 0.0, y0, g.w, g.tabs_h, p.pal.chrome);
+        let names: Vec<String> = s.docs.iter().map(|d| d.name()).collect();
+        let widths: Vec<f32> = names
+            .iter()
+            .map(|name| p.measure(name, 12.5, Weight::NORMAL, Family::SansSerif))
+            .collect();
+        let dirty: Vec<bool> = s.docs.iter().map(|d| d.dirty()).collect();
+        let bar = Rect::new(0.0, g.title_h, g.w, g.tabs_h);
+        let layout = Nav::new(bar, &widths, &dirty);
+        p.rect(LAYER_BASE, bar.x, bar.y, bar.w, bar.h, p.pal.chrome);
         p.rect(
             LAYER_BASE,
-            0.0,
-            y0 + g.tabs_h - 1.0,
-            g.w,
+            bar.x,
+            bar.y + bar.h - 1.0,
+            bar.w,
             1.0,
             p.pal.hairline,
         );
-        let mut tx = 6.0f32;
-        for (i, doc) in s.docs.iter().enumerate() {
+        for slot in &layout.slots {
+            let i = slot.index;
             let active = i == s.active;
-            let name = doc.name();
-            let tw = p
-                .measure(&name, 12.5, Weight::NORMAL, Family::SansSerif)
-                .min(150.0);
-            let w = (12.0 + tw + 6.0 + if doc.dirty() { 6.0 } else { 0.0 } + 8.0 + 18.0 + 4.0)
-                .max(80.0)
-                .min(200.0);
-            let r = Rect::new(tx, y0, w, g.tabs_h);
+            let r = slot.rect;
             if active {
-                p.rect(LAYER_BASE, tx, y0, w, g.tabs_h, p.pal.bg);
-                p.rect(LAYER_BASE, tx, y0 + g.tabs_h - 2.0, w, 2.0, p.pal.accent);
+                p.rect(LAYER_BASE, r.x, r.y, r.w, r.h, p.pal.bg);
+                p.rect(LAYER_BASE, r.x, r.y + r.h - 2.0, r.w, 2.0, p.pal.accent);
             }
-            p.rect(LAYER_BASE, tx + w - 1.0, y0, 1.0, g.tabs_h, p.pal.hairline);
+            p.rect(LAYER_BASE, r.x + r.w - 1.0, r.y, 1.0, r.h, p.pal.hairline);
             let fg = if active { p.pal.text } else { p.pal.text2 };
-            p.text_center_y(
+            let _ = p.text_center_y(
                 LAYER_BASE,
-                &name,
-                tx + 12.0,
-                y0 + g.tabs_h * 0.5,
+                &names[i],
+                r.x + 12.0,
+                r.y + r.h * 0.5,
                 12.5,
                 Weight::NORMAL,
                 fg,
                 Family::SansSerif,
-                Some([tx, y0, (w - 40.0).max(10.0), g.tabs_h]),
+                Some([
+                    slot.name_clip.x,
+                    slot.name_clip.y,
+                    slot.name_clip.w,
+                    slot.name_clip.h,
+                ]),
             );
-            let dx = tx + 12.0 + tw + 6.0;
-            if doc.dirty() {
-                p.rrect(LAYER_BASE, dx, y0 + 14.0, 6.0, 6.0, 3.0, p.pal.accent);
+            if let Some(dr) = slot.dirty {
+                p.rrect(LAYER_BASE, dr.x, dr.y, dr.w, dr.h, dr.w * 0.5, p.pal.accent);
             }
-            let close_r = Rect::new(tx + w - 24.0, y0 + 8.0, 18.0, 18.0);
             if active {
-                p.text_center_y(
+                let _ = p.text_center_y(
                     LAYER_BASE,
                     "×",
-                    close_r.x + 5.0,
-                    y0 + g.tabs_h * 0.5,
+                    slot.close.x + 5.0,
+                    r.y + r.h * 0.5,
                     13.0,
                     Weight::NORMAL,
                     p.pal.text3,
@@ -180,15 +203,14 @@ pub(super) fn paint_tabs(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut Ui
                     None,
                 );
             }
-            hits.tabs.push((i, r, close_r));
-            tx += w;
+            hits.tabs.push((i, r, slot.close));
         }
-        let new_r = Rect::new(tx + 4.0, y0 + 4.0, 26.0, 26.0);
-        p.text_center_y(
+        let new_r = layout.new_tab;
+        let _ = p.text_center_y(
             LAYER_BASE,
             "+",
             new_r.x + 8.0,
-            y0 + g.tabs_h * 0.5,
+            bar.y + bar.h * 0.5,
             16.0,
             Weight::NORMAL,
             p.pal.text2,
@@ -273,7 +295,7 @@ pub(super) fn paint_status_bar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &
             None,
         );
         x += w1;
-        p.text_center_y(
+        let _ = p.text_center_y(
             LAYER_BASE,
             &doc.revision.to_string(),
             x,
@@ -296,7 +318,7 @@ pub(super) fn paint_status_bar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &
                 4.0,
                 p.pal.outline_active_bg,
             );
-            p.text_center_y(
+            let _ = p.text_center_y(
                 LAYER_BASE,
                 label,
                 x + 24.0,
@@ -322,27 +344,11 @@ pub(super) fn paint_status_bar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &
             for (label, action) in labels {
                 let bw = p.measure(label, 12.0, Weight::NORMAL, Family::SansSerif) + 16.0;
                 let r = Rect::new(bx, y + 4.0, bw, 21.0);
-                p.border_rect(
+                paint_button(
+                    p,
                     LAYER_BASE,
-                    r.x,
-                    r.y,
-                    r.w,
-                    r.h,
-                    4.0,
-                    1.0,
-                    p.pal.border,
-                    p.pal.control,
-                );
-                p.text_center_y(
-                    LAYER_BASE,
-                    label,
-                    bx + 8.0,
-                    y + BAR_H * 0.5,
-                    12.0,
-                    Weight::NORMAL,
-                    p.pal.text,
-                    Family::SansSerif,
-                    None,
+                    r,
+                    Button::secondary(label, 4.0).border(p.pal.border),
                 );
                 hits.table_buttons.push((action.to_string(), r));
                 bx += bw + 5.0;
@@ -350,7 +356,7 @@ pub(super) fn paint_status_bar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &
         }
         let hint = "← → 移动 · Shift 扩选 · Enter 分段 · Tab 跨格 · Ctrl+S 保存";
         let hw = p.measure(hint, 12.0, Weight::NORMAL, mono);
-        p.text_center_y(
+        let _ = p.text_center_y(
             LAYER_BASE,
             hint,
             (g.w - hw - 18.0).max(x + 20.0),
@@ -373,17 +379,8 @@ pub(super) fn paint_drag_hint(p: &mut Painter<'_>, s: &State, g: &Geom) {
             (g.w - g.sidebar_w - 32.0).max(40.0),
             (g.body_bottom - g.body_top - 32.0).max(40.0),
         );
-        p.border_rect(
-            LAYER_POPUP,
-            r.x,
-            r.y,
-            r.w,
-            r.h,
-            10.0,
-            2.0,
-            p.pal.accent,
-            p.pal.accent.with_a(0.06),
-        );
+        let div = Div::new(10.0, p.pal.accent, p.pal.accent.with_a(0.06)).border_width(2.0);
+        paint_div(p, LAYER_POPUP, r, &div);
         let label = "松开以打开文件或文件夹";
         let lw = p.measure(label, 14.0, Weight::MEDIUM, Family::SansSerif);
         p.rrect(
@@ -395,7 +392,7 @@ pub(super) fn paint_drag_hint(p: &mut Painter<'_>, s: &State, g: &Geom) {
             8.0,
             p.pal.toast_bg,
         );
-        p.text_center_y(
+        let _ = p.text_center_y(
             LAYER_POPUP,
             label,
             (g.w - lw) * 0.5,

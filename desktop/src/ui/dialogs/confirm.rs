@@ -1,32 +1,20 @@
 use super::*;
 
 pub(crate) fn paint_confirm(p: &mut Painter<'_>, c: &ConfirmState, g: &Geom, hits: &mut UiHits) {
-    p.rect(LAYER_MODAL, 0.0, 0.0, g.w, g.h, hexa(0x000000, 0.32));
-    let w = 460.0;
-    let h = 184.0;
-    let x = (g.w - w) * 0.5;
-    let y = (g.h - h) * 0.5;
-    p.rrect(
-        LAYER_MODAL,
-        x - 6.0,
-        y + 10.0,
-        w + 12.0,
-        h,
+    paint_backdrop(p, LAYER_MODAL, g.w, g.h);
+    let layout = Dialog::centered(g.w, g.h, 460.0, 184.0);
+    let card = layout.card;
+    let (x, y, w) = (card.x, card.y, card.w);
+    let div = Div::new(10.0, p.pal.tile_border, p.pal.control).shadow(
+        -6.0,
+        10.0,
+        12.0,
+        0.0,
         14.0,
         hexa(0x000000, 0.08),
     );
-    p.border_rect(
-        LAYER_MODAL,
-        x,
-        y,
-        w,
-        h,
-        10.0,
-        1.0,
-        p.pal.tile_border,
-        p.pal.control,
-    );
-    p.text(
+    paint_div(p, LAYER_MODAL, card, &div);
+    let _ = p.text(
         LAYER_MODAL,
         &c.title,
         x + 18.0,
@@ -36,7 +24,7 @@ pub(crate) fn paint_confirm(p: &mut Painter<'_>, c: &ConfirmState, g: &Geom, hit
         p.pal.text,
         None,
     );
-    p.text(
+    let _ = p.text(
         LAYER_MODAL,
         &c.message,
         x + 18.0,
@@ -47,78 +35,31 @@ pub(crate) fn paint_confirm(p: &mut Painter<'_>, c: &ConfirmState, g: &Geom, hit
         Some([x + 18.0, y + 46.0, w - 36.0, 70.0]),
     );
     let (primary, secondary, cancel) = c.buttons();
-    let by = y + h - 44.0;
+    let by = layout.actions_y();
     let mut rx = x + w - 16.0;
     let pw = (p.measure(primary, 12.0, Weight::MEDIUM, Family::SansSerif) + 28.0).max(64.0);
     rx -= pw;
     let pr = Rect::new(rx, by, pw, 28.0);
-    p.rrect(LAYER_MODAL, rx, by, pw, 28.0, 6.0, p.pal.accent);
-    p.text_center_y(
+    paint_button(
+        p,
         LAYER_MODAL,
-        primary,
-        rx + 14.0,
-        by + 14.0,
-        12.0,
-        Weight::MEDIUM,
-        white(),
-        Family::SansSerif,
-        None,
+        pr,
+        Button::primary(primary, 6.0).weight(Weight::MEDIUM),
     );
     hits.confirm_buttons.push(("confirm-primary".into(), pr));
     if let Some(sec) = secondary {
         let sw = (p.measure(sec, 12.0, Weight::NORMAL, Family::SansSerif) + 28.0).max(64.0);
         rx -= 10.0 + sw;
         let sr = Rect::new(rx, by, sw, 28.0);
-        p.border_rect(
-            LAYER_MODAL,
-            rx,
-            by,
-            sw,
-            28.0,
-            6.0,
-            1.0,
-            p.pal.hairline,
-            p.pal.control,
-        );
-        p.text_center_y(
-            LAYER_MODAL,
-            sec,
-            rx + 14.0,
-            by + 14.0,
-            12.0,
-            Weight::NORMAL,
-            p.pal.text,
-            Family::SansSerif,
-            None,
-        );
+        paint_button(p, LAYER_MODAL, sr, Button::secondary(sec, 6.0));
         hits.confirm_buttons.push(("confirm-secondary".into(), sr));
     }
     if cancel {
-        let cw = (p.measure("取消", 12.0, Weight::NORMAL, Family::SansSerif) + 28.0).max(64.0);
+        let label = "取消";
+        let cw = (p.measure(label, 12.0, Weight::NORMAL, Family::SansSerif) + 28.0).max(64.0);
         rx -= 10.0 + cw;
         let cr = Rect::new(rx, by, cw, 28.0);
-        p.border_rect(
-            LAYER_MODAL,
-            rx,
-            by,
-            cw,
-            28.0,
-            6.0,
-            1.0,
-            p.pal.hairline,
-            p.pal.control,
-        );
-        p.text_center_y(
-            LAYER_MODAL,
-            "取消",
-            rx + 14.0,
-            by + 14.0,
-            12.0,
-            Weight::NORMAL,
-            p.pal.text,
-            Family::SansSerif,
-            None,
-        );
+        paint_button(p, LAYER_MODAL, cr, Button::secondary(label, 6.0));
         hits.confirm_buttons.push(("confirm-cancel".into(), cr));
     }
 }
