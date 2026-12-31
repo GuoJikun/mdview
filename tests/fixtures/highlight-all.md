@@ -4,7 +4,7 @@
 > 每段都是刻意写复杂的真实风格代码，覆盖该语言的注释、字符串、数字、类型、函数、变量与
 > 标点路径，用来暴露扫描器漏判、越界与「名义支持但不着色」。
 >
-> 用法：`mdview src-tauri/tests/fixtures/highlight-all.md`，编辑态与阅读态各看一遍。
+> 用法：`mdview tests/fixtures/highlight-all.md`，编辑态与阅读态各看一遍。
 > 新增语言时必须在这里补一段，否则等于没验证过。
 >
 > 编号 1–47 与 `Lang` 枚举一一对应；末尾「边界用例」不追求好看，只求不崩。
@@ -3317,7 +3317,7 @@ index 3f9c2a1..b47d0e5 100644
 @@ -8,4 +8,7 @@
 -- **代码高亮**：16 种语言。
 +- **代码高亮**：47 种语言，覆盖 diff / Dockerfile / Makefile 等行导向格式。
-+- **测试样张**：`src-tauri/tests/fixtures/highlight-all.md` 逐语言核对。
++- **测试样张**：`tests/fixtures/highlight-all.md` 逐语言核对。
  
  许可：MIT
 +

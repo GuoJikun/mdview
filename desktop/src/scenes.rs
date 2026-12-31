@@ -6,7 +6,7 @@ use crate::state::*;
 use support::TextEncoding;
 
 pub(crate) fn load_fixture() -> (PathBuf, String) {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/syntax-all.md");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/syntax-all.md");
     let path = std::path::absolute(&path).unwrap_or(path);
     let text = support::read_text_file(&path)
         .map(|file| file.text)
@@ -107,7 +107,7 @@ pub(crate) fn apply_scene(s: &mut State, name: &str) {
         }
         "workspace" => {
             open_fixture(s);
-            let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+            let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures");
             let root = std::path::absolute(&root).unwrap_or(root);
             let _ = s.open_workspace_dir(root);
         }

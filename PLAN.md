@@ -119,7 +119,7 @@ desktop/     自绘桌面端（crate mdview-gpu）：窗口、GPU 渲染、排�
 | `shell/window.rs` | 单窗口创建 / 重绘 / 周期任务 / 配置与窗口状态持久化 / 动作分发 |
 | `shell/events.rs` | 窗口事件、鼠标、滚轮、IME |
 | `shell/keyboard.rs` | 键盘快捷键、光标移动、行首行尾 |
-| `scenes.rs` | 无头场景与测试夹具（读取 `desktop/tests/fixtures`） |
+| `scenes.rs` | 无头场景与测试夹具（读取 `tests/fixtures`） |
 | `snapshot.rs` | `--snap` 离屏渲染与 PNG 输出 |
 | `selftest.rs` | `--selftest` 端到端自检 |
 | `doc.rs` | 文档 / 排版类型、字符级显示↔源码映射、caret 几何与点击命中 |

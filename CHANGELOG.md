@@ -1,10 +1,15 @@
 # 更新记录
 
-发布说明的唯一来源：推送 `v*` 标签时，`.github/workflows/release.yml` 取本文件里
-对应版本段落作为 Release 正文。版本标题必须写作 `## [x.y.z]`，且与 `Cargo.toml`
-中 `[workspace.package]` 的 `version` 一致。
+发布说明的唯一来源：发布时取本文件里对应版本段落作为 Release 正文。版本标题必须写作
+`## [x.y.z]`，且与 `Cargo.toml` 中 `[workspace.package]` 的 `version` 一致。
 
 ## [Unreleased]
+
+### 工程清理
+
+- 移除旧 Tauri / Vue 前端：删除 `src-tauri/`、`src/`、`public/`、`index.html` 与 Vite / Vitest / TypeScript / pnpm 配置，移除旧的 Tauri 发布流水线；桌面端只保留纯 Rust 自绘实现（winit + wgpu + cosmic-text / glyphon）
+- 测试夹具统一到顶层 `tests/fixtures/`，内核与桌面端测试不再引用 `desktop/tests/fixtures` 或 `src-tauri/tests/fixtures`；旧前端测试 `desktop/tests/web_ime.rs` 随 Vue 清理一并移除
+- 应用图标二进制资产从 `src-tauri/icons/` 迁移到 `design/icons/export/`，保留 SVG 图标源文件与导出产物，便于后续接入窗口图标与打包配置
 
 ### 自绘桌面端（desktop）
 

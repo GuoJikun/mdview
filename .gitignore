@@ -3,12 +3,5 @@
 .DS_Store
 .workbuddy
 /logs
-/src-tauri/gen
-/dist
-node_modules
-# 更新签名私钥（生成一次后离线保管；公钥在 tauri.conf.json 里）
-/.tauri
-# vitest 浏览器模式失败时自动截的图
-.vitest
 # 设计稿的实机预览图：可由规范页重新生成，不入库
 /design/preview

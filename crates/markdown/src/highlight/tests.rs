@@ -784,7 +784,7 @@ fn fixture_highlights_every_supported_language() {
     // 词表或扫描器已经失效。新增语言时必须同时补夹具，否则这里会报数量不符。
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../src-tauri/tests/fixtures/highlight-all.md"
+        "/../../tests/fixtures/highlight-all.md"
     );
     let src = std::fs::read_to_string(path).expect("缺少 highlight-all.md 夹具");
     let parsed = crate::MarkdownParser::gfm().parse(&src);

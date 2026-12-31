@@ -80,7 +80,7 @@ fn underline_and_bold_styles_reach_text_attrs() {
 }
 
 #[test]
-fn token_palette_matches_tauri_theme() {
+fn token_palette_matches_design_tokens() {
     assert_token(TokenKind::Comment, 0x6e7781, 0x8b949e, true, false, None);
     assert_token(TokenKind::Keyword, 0xcf222e, 0xff7b72, false, false, None);
     assert_token(TokenKind::Type, 0x953800, 0xffa657, false, false, None);

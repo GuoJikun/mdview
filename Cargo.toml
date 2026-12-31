@@ -7,11 +7,10 @@ members = [
   "crates/app",
   "crates/cli",
   "crates/ui",
-  "src-tauri",
   "desktop",
 ]
-# 裸 `cargo run` / `cargo test` / `cargo build` 只作用于新的自绘桌面端，不必每次写 -p。
-# 需要旧 Tauri 端或全 workspace 时显式传 -p / --workspace。
+# 裸 `cargo run` / `cargo test` / `cargo build` 只作用于自绘桌面端，不必每次写 -p。
+# 需要全 workspace 时显式传 --workspace。
 default-members = ["desktop"]
 
 [workspace.package]
