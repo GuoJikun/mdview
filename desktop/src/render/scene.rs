@@ -57,10 +57,21 @@ pub struct ImageDraw {
     pub watch: bool,
 }
 
+/// 矢量图标绘制命令：图标、着色（线性 RGBA）与可选的逻辑裁剪区。
+#[derive(Clone, Debug)]
+pub struct IconDraw {
+    pub icon: ui::Icon,
+    /// 逻辑坐标 [x, y, w, h]（通常为正方形）
+    pub rect: [f32; 4],
+    pub color: [f32; 4],
+    pub clip: Option<[f32; 4]>,
+}
+
 pub struct Layer {
     pub shapes: Vec<ShapeInst>,
     pub texts: Vec<TextDraw>,
     pub images: Vec<ImageDraw>,
+    pub icons: Vec<IconDraw>,
 }
 
 impl Default for Layer {
@@ -69,6 +80,7 @@ impl Default for Layer {
             shapes: Vec::new(),
             texts: Vec::new(),
             images: Vec::new(),
+            icons: Vec::new(),
         }
     }
 }
@@ -226,6 +238,30 @@ impl Scene {
             rect: [x, y, w, h],
             clip,
             watch: false,
+        });
+    }
+
+    /// 绘制一个矢量图标（逻辑坐标）；光栅化与图集上传由渲染器负责。
+    #[allow(clippy::too_many_arguments)]
+    pub fn icon(
+        &mut self,
+        layer: usize,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        icon: ui::Icon,
+        color: [f32; 4],
+        clip: Option<[f32; 4]>,
+    ) {
+        if w <= 0.0 || h <= 0.0 || color[3] <= 0.0 {
+            return;
+        }
+        self.layers[layer].icons.push(IconDraw {
+            icon,
+            rect: [x, y, w, h],
+            color,
+            clip,
         });
     }
 }

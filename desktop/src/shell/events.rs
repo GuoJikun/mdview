@@ -665,6 +665,54 @@ impl WindowApp {
                         }
                         self.invalidate();
                     }
+                    // 下拉菜单 / 子菜单 / 右键菜单 / 查找栏菜单的悬停高亮
+                    if self.state.menu_open.is_some() {
+                        let sub = self
+                            .state
+                            .hits
+                            .submenu_rows
+                            .iter()
+                            .find(|r| r.rect.hit(self.cursor))
+                            .map(|r| r.idx);
+                        let main = if sub.is_some() {
+                            self.state.menu_focus
+                        } else {
+                            self.state
+                                .hits
+                                .menu_rows
+                                .iter()
+                                .find(|r| r.rect.hit(self.cursor))
+                                .map(|r| r.idx)
+                        };
+                        if main != self.state.menu_focus || sub != self.state.sub_focus {
+                            self.state.menu_focus = main;
+                            self.state.sub_focus = sub;
+                            self.invalidate();
+                        }
+                    } else if self.state.menu_focus.is_some() || self.state.sub_focus.is_some() {
+                        self.state.menu_focus = None;
+                        self.state.sub_focus = None;
+                        self.invalidate();
+                    }
+                    let ctx_hover = if self.state.ws_context.is_some() {
+                        self.state
+                            .hits
+                            .ws_context_rows
+                            .iter()
+                            .position(|(_, r)| r.hit(self.cursor))
+                    } else {
+                        None
+                    };
+                    if ctx_hover != self.state.ws_context_hover {
+                        self.state.ws_context_hover = ctx_hover;
+                        self.invalidate();
+                    }
+                    let find_menu_hover = self.state.find_menu_open
+                        && self.state.hits.find_menu_item.hit(self.cursor);
+                    if find_menu_hover != self.state.find_menu_hover {
+                        self.state.find_menu_hover = find_menu_hover;
+                        self.invalidate();
+                    }
                     let hover = self.title_button_at(self.cursor);
                     if hover != self.state.hover_title {
                         self.state.hover_title = hover;
@@ -732,6 +780,7 @@ impl WindowApp {
                         } else {
                             None
                         };
+                        self.state.ws_context_hover = None;
                         self.invalidate();
                     }
                     return;
@@ -752,6 +801,7 @@ impl WindowApp {
                                 .find(|(_, r)| r.hit(p))
                                 .map(|(a, _)| a.clone());
                             self.state.ws_context = None;
+                            self.state.ws_context_hover = None;
                             if let Some(action) = action {
                                 self.run_ws_row_action(&action, &ctx.path, ctx.dir);
                             } else {

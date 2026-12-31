@@ -5,208 +5,88 @@ pub(crate) fn paint_menu(p: &mut Painter<'_>, s: &State, menu: MenuId, hits: &mu
     let mx = menu_anchor_x(menu);
     let my = TITLE_H;
     let width = 252.0f32;
-    let mut total_h = 8.0f32;
-    for it in &items {
-        total_h += if it.sep { 9.0 } else { 26.0 };
-    }
-    let popup = Rect::new(mx, my, width, total_h);
-    let div =
-        Div::new(6.0, p.pal.tile_border, p.pal.control).soft_shadow(6.0, hexa(0x000000, 0.14));
-    paint_div(p, LAYER_POPUP, popup, &div);
+    let entries: Vec<MenuEntry<'_>> = items
+        .iter()
+        .map(|it| {
+            if it.sep {
+                MenuEntry::separator()
+            } else {
+                let entry = MenuEntry::item(it.label)
+                    .shortcut(it.acc)
+                    .checked(it.checked);
+                let entry = if it.danger { entry.danger() } else { entry };
+                if it.sub.is_some() {
+                    entry.submenu()
+                } else {
+                    entry
+                }
+            }
+        })
+        .collect();
+    let options = MenuOptions::main_menu();
+    let layout = menu_layout(mx, my, width, &entries, options);
+    let popup = layout.panel;
     hits.menu_popup = popup;
-    let mut y = my + 4.0;
+    paint_menu_panel(p, LAYER_POPUP, &layout, &entries, s.menu_focus, s.sub_open);
     for (idx, it) in items.iter().enumerate() {
         if it.sep {
-            p.rect(
-                LAYER_POPUP,
-                mx + 22.0,
-                y + 4.0,
-                width - 30.0,
-                1.0,
-                p.pal.hairline,
-            );
-            y += 9.0;
             continue;
         }
-        let is_sub_active = it.sub.is_some() && s.sub_open == Some(idx);
-        let is_focused = s.menu_focus == Some(idx);
-        let is_active = is_sub_active || is_focused;
-        if is_active {
-            p.rrect(
-                LAYER_POPUP,
-                mx + 4.0,
-                y,
-                width - 8.0,
-                26.0,
-                4.0,
-                if is_sub_active {
-                    p.pal.accent
-                } else {
-                    p.pal.accent_soft
-                },
-            );
+        if let Some(row) = layout.row(idx) {
+            hits.menu_rows.push(MenuRowHit {
+                rect: row,
+                action: it.action.to_string(),
+                sub: it.sub,
+                idx,
+            });
         }
-        let fg = if is_sub_active {
-            white()
-        } else if is_focused {
-            p.pal.accent
-        } else if it.danger {
-            p.pal.danger
-        } else {
-            p.pal.text
-        };
-        if it.checked {
-            let _ = p.text_center_y(
-                LAYER_POPUP,
-                "●",
-                mx + 10.0,
-                y + 13.0,
-                9.0,
-                Weight::NORMAL,
-                if is_sub_active || is_focused {
-                    if is_sub_active { white() } else { p.pal.accent }
-                } else {
-                    p.pal.text2
-                },
-                Family::SansSerif,
-                None,
-            );
-        }
-        let _ = p.text_center_y(
-            LAYER_POPUP,
-            it.label,
-            mx + 30.0,
-            y + 13.0,
-            14.0,
-            Weight::NORMAL,
-            fg,
-            Family::SansSerif,
-            None,
-        );
-        if it.sub.is_some() {
-            let _ = p.text_center_y(
-                LAYER_POPUP,
-                "›",
-                mx + width - 22.0,
-                y + 13.0,
-                15.0,
-                Weight::NORMAL,
-                if is_sub_active { white() } else { p.pal.text3 },
-                Family::SansSerif,
-                None,
-            );
-        } else if !it.acc.is_empty() {
-            let aw = p.measure(it.acc, 12.0, Weight::NORMAL, Family::SansSerif);
-            let _ = p.text_center_y(
-                LAYER_POPUP,
-                it.acc,
-                mx + width - aw - 12.0,
-                y + 13.0,
-                12.0,
-                Weight::NORMAL,
-                if is_sub_active {
-                    white().with_a(0.85)
-                } else {
-                    p.pal.text3
-                },
-                Family::SansSerif,
-                None,
-            );
-        }
-        hits.menu_rows.push(MenuRowHit {
-            rect: Rect::new(mx + 4.0, y, width - 8.0, 26.0),
-            action: it.action.to_string(),
-            sub: it.sub,
-            idx,
-        });
-        y += 26.0;
     }
 
     // 子菜单
-    if let Some(idx) = s.sub_open {
-        if let Some(it) = items.get(idx) {
-            if let Some(kind) = it.sub {
-                let sub_y = my
-                    + 4.0
-                    + items[..idx]
-                        .iter()
-                        .map(|x| if x.sep { 9.0 } else { 26.0 })
-                        .sum::<f32>()
-                    - 4.0;
-                let sx = mx + 255.0;
-                let sub_items = submenu_items(s, kind);
-                let has_sep = kind == SubKind::Recent && !s.recent.is_empty();
-                let sub_h = 8.0 + sub_items.len() as f32 * 26.0 + if has_sep { 9.0 } else { 0.0 };
-                let submenu = Rect::new(sx, sub_y, 184.0, sub_h);
-                let sub_div = Div::new(6.0, p.pal.tile_border, p.pal.control)
-                    .soft_shadow(6.0, hexa(0x000000, 0.14));
-                paint_div(p, LAYER_POPUP, submenu, &sub_div);
-                hits.submenu = submenu;
-                let mut sy = sub_y + 4.0;
-                for (i, item) in sub_items.iter().enumerate() {
-                    if item.sep_before
-                        && kind == SubKind::Recent
-                        && i == sub_items_len_recent(s) - 1
-                    {
-                        p.rect(LAYER_POPUP, sx + 22.0, sy + 4.0, 154.0, 1.0, p.pal.hairline);
-                        sy += 9.0;
-                    }
-                    let focused = s.sub_focus == Some(i) && !item.action.is_empty();
-                    if focused {
-                        p.rrect(
-                            LAYER_POPUP,
-                            sx + 4.0,
-                            sy,
-                            176.0,
-                            26.0,
-                            4.0,
-                            p.pal.accent_soft,
-                        );
-                    }
-                    if item.checked {
-                        let _ = p.text_center_y(
-                            LAYER_POPUP,
-                            "●",
-                            sx + 10.0,
-                            sy + 13.0,
-                            9.0,
-                            Weight::NORMAL,
-                            if focused { p.pal.accent } else { p.pal.text2 },
-                            Family::SansSerif,
-                            None,
-                        );
-                    }
-                    let _ = p.text_center_y(
-                        LAYER_POPUP,
-                        &item.label,
-                        sx + 30.0,
-                        sy + 13.0,
-                        14.0,
-                        Weight::NORMAL,
-                        if focused { p.pal.accent } else { p.pal.text },
-                        Family::SansSerif,
-                        Some([sx, sy, 184.0, 26.0]),
-                    );
-                    if item.action.is_empty() {
-                        // 不可点击的占位
-                        hits.submenu_rows.push(MenuRowHit {
-                            rect: Rect::new(sx + 4.0, sy, 176.0, 26.0),
-                            action: String::new(),
-                            sub: None,
-                            idx: i,
-                        });
-                        sy += 26.0;
-                        continue;
-                    }
-                    hits.submenu_rows.push(MenuRowHit {
-                        rect: Rect::new(sx + 4.0, sy, 176.0, 26.0),
-                        action: item.action.clone(),
-                        sub: None,
-                        idx: i,
-                    });
-                    sy += 26.0;
-                }
+    if let Some(idx) = s.sub_open
+        && let Some(it) = items.get(idx)
+        && let Some(kind) = it.sub
+    {
+        let sub_y = layout
+            .row(idx)
+            .map(|row| row.y - layout.options.padding)
+            .unwrap_or(my + 4.0);
+        let sx = mx + 255.0;
+        let sub_items = submenu_items(s, kind);
+        let mut entries: Vec<MenuEntry<'_>> = Vec::new();
+        let mut entry_indices: Vec<usize> = Vec::with_capacity(sub_items.len());
+        for (i, item) in sub_items.iter().enumerate() {
+            if item.sep_before && kind == SubKind::Recent && i == sub_items_len_recent(s) - 1 {
+                entries.push(MenuEntry::separator());
             }
+            entry_indices.push(entries.len());
+            entries.push(MenuEntry::item(&item.label).checked(item.checked));
+        }
+        let sub_options = MenuOptions::main_menu();
+        let sub_h = menu_height(&entries, &sub_options);
+        let submenu = Rect::new(sx, sub_y, 184.0, sub_h);
+        let sub_layout = MenuLayout::new(submenu, &entries, sub_options);
+        hits.submenu = submenu;
+        let highlighted = s
+            .sub_focus
+            .filter(|i| {
+                sub_items
+                    .get(*i)
+                    .is_some_and(|item| !item.action.is_empty())
+            })
+            .and_then(|i| entry_indices.get(i).copied());
+        paint_menu_panel(p, LAYER_POPUP, &sub_layout, &entries, highlighted, None);
+        for (i, item) in sub_items.iter().enumerate() {
+            let entry_idx = entry_indices[i];
+            let rect = sub_layout
+                .row(entry_idx)
+                .unwrap_or_else(|| Rect::new(sx + 4.0, sub_y + 4.0 + i as f32 * 26.0, 176.0, 26.0));
+            hits.submenu_rows.push(MenuRowHit {
+                rect,
+                action: item.action.clone(),
+                sub: None,
+                idx: i,
+            });
         }
     }
 }

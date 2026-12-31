@@ -10,6 +10,7 @@ mod canvas;
 pub mod components;
 pub mod flex;
 mod geometry;
+mod icons;
 pub mod layout;
 pub mod theme;
 
@@ -17,5 +18,6 @@ pub use canvas::Canvas;
 pub use components::*;
 pub use flex::*;
 pub use geometry::{Insets, Rect};
+pub use icons::Icon;
 pub use layout::*;
 pub use theme::{Palette, Rgba, from_gc, gc, hex, hexa, white};

@@ -3,7 +3,12 @@ use super::*;
 pub(super) fn paint_titlebar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut UiHits) {
     // 标题栏
     p.rect(LAYER_BASE, 0.0, 0.0, g.w, g.title_h, p.pal.chrome.clone());
-    p.rect(LAYER_BASE, 0.0, g.title_h - 1.0, g.w, 1.0, p.pal.hairline);
+    paint_divider(
+        p,
+        LAYER_BASE,
+        Rect::new(0.0, g.title_h - 1.0, g.w, 1.0),
+        &Divider::horizontal(),
+    );
     let anchors: Vec<f32> = MENU_ORDER.iter().map(|m| menu_anchor_x(*m)).collect();
     let layout = Header::new(g.w, TITLE_H, &anchors);
     // Logo
@@ -95,46 +100,29 @@ pub(super) fn paint_titlebar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mu
             p.pal.tb_close_hover,
         );
     }
-    p.rrect(
+    paint_icon_button(
+        p,
         LAYER_BASE,
-        min_r.x + 16.0,
-        min_r.y + min_r.h * 0.5,
-        13.0,
-        1.4,
-        0.7,
-        p.pal.text,
+        min_r,
+        &IconButton::new(Icon::Minus)
+            .icon_size(18.0)
+            .color(p.pal.text),
     );
-    // 最大化图标用四条细线画成空心方框，悬停底色不会被内部填充盖掉。
-    let mx = max_r.x + 16.0;
-    let my = max_r.y + 8.5;
-    let mw = 13.0;
-    let bw = 1.2;
-    p.rect(LAYER_BASE, mx, my, mw, bw, p.pal.text);
-    p.rect(LAYER_BASE, mx, my + mw - bw, mw, bw, p.pal.text);
-    p.rect(LAYER_BASE, mx, my, bw, mw, p.pal.text);
-    p.rect(LAYER_BASE, mx + mw - bw, my, bw, mw, p.pal.text);
-    // close X：与最小化 / 最大化同尺寸的 13×13 线条图标，不再用字号偏大的文字字形
-    let cx = close_r.x + 16.0 + 6.5;
-    let cy = close_r.y + close_r.h * 0.5;
-    let xcol = if close_hover { white() } else { p.pal.text };
-    let half = 6.5;
-    p.line(
+    paint_icon_button(
+        p,
         LAYER_BASE,
-        cx - half,
-        cy - half,
-        cx + half,
-        cy + half,
-        1.4,
-        xcol,
+        max_r,
+        &IconButton::new(Icon::Square)
+            .icon_size(18.0)
+            .color(p.pal.text),
     );
-    p.line(
+    paint_icon_button(
+        p,
         LAYER_BASE,
-        cx - half,
-        cy + half,
-        cx + half,
-        cy - half,
-        1.4,
-        xcol,
+        close_r,
+        &IconButton::new(Icon::Close)
+            .icon_size(18.0)
+            .color(if close_hover { white() } else { p.pal.text }),
     );
     hits.tb_min = min_r;
     hits.tb_max = max_r;
@@ -153,13 +141,11 @@ pub(super) fn paint_tabs(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut Ui
         let bar = Rect::new(0.0, g.title_h, g.w, g.tabs_h);
         let layout = Nav::new(bar, &widths, &dirty);
         p.rect(LAYER_BASE, bar.x, bar.y, bar.w, bar.h, p.pal.chrome);
-        p.rect(
+        paint_divider(
+            p,
             LAYER_BASE,
-            bar.x,
-            bar.y + bar.h - 1.0,
-            bar.w,
-            1.0,
-            p.pal.hairline,
+            Rect::new(bar.x, bar.y + bar.h - 1.0, bar.w, 1.0),
+            &Divider::horizontal(),
         );
         for slot in &layout.slots {
             let i = slot.index;
@@ -169,7 +155,12 @@ pub(super) fn paint_tabs(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut Ui
                 p.rect(LAYER_BASE, r.x, r.y, r.w, r.h, p.pal.bg);
                 p.rect(LAYER_BASE, r.x, r.y + r.h - 2.0, r.w, 2.0, p.pal.accent);
             }
-            p.rect(LAYER_BASE, r.x + r.w - 1.0, r.y, 1.0, r.h, p.pal.hairline);
+            paint_divider(
+                p,
+                LAYER_BASE,
+                Rect::new(r.x + r.w - 1.0, r.y, 1.0, r.h),
+                &Divider::vertical(),
+            );
             let fg = if active { p.pal.text } else { p.pal.text2 };
             let _ = p.text_center_y(
                 LAYER_BASE,
@@ -191,31 +182,25 @@ pub(super) fn paint_tabs(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut Ui
                 p.rrect(LAYER_BASE, dr.x, dr.y, dr.w, dr.h, dr.w * 0.5, p.pal.accent);
             }
             if active {
-                let _ = p.text_center_y(
+                paint_icon_button(
+                    p,
                     LAYER_BASE,
-                    "×",
-                    slot.close.x + 5.0,
-                    r.y + r.h * 0.5,
-                    13.0,
-                    Weight::NORMAL,
-                    p.pal.text3,
-                    Family::SansSerif,
-                    None,
+                    slot.close,
+                    &IconButton::new(Icon::Close)
+                        .icon_size(14.0)
+                        .color(p.pal.text3),
                 );
             }
             hits.tabs.push((i, r, slot.close));
         }
         let new_r = layout.new_tab;
-        let _ = p.text_center_y(
+        paint_icon_button(
+            p,
             LAYER_BASE,
-            "+",
-            new_r.x + 8.0,
-            bar.y + bar.h * 0.5,
-            16.0,
-            Weight::NORMAL,
-            p.pal.text2,
-            Family::SansSerif,
-            None,
+            new_r,
+            &IconButton::new(Icon::Plus)
+                .icon_size(16.0)
+                .color(p.pal.text2),
         );
         hits.tab_new = new_r;
     }
@@ -227,7 +212,12 @@ pub(super) fn paint_status_bar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &
         let doc = s.doc();
         let y = g.h - BAR_H;
         p.rect(LAYER_BASE, 0.0, y, g.w, BAR_H, p.pal.bar_bg);
-        p.rect(LAYER_BASE, 0.0, y, g.w, 1.0, p.pal.border);
+        paint_divider(
+            p,
+            LAYER_BASE,
+            Rect::new(0.0, y, g.w, 1.0),
+            &Divider::horizontal().color(p.pal.border),
+        );
         let block_total = doc.app.parsed.blocks.len();
         let cur_stop = doc
             .app

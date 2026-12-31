@@ -482,20 +482,10 @@ pub(super) fn paint_document(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mu
         if let Some(sb) = crate::state::view::scrollbar_geom(s) {
             hits.scroll_track = sb.track;
             hits.scroll_thumb = sb.thumb;
-            let active = s.scrollbar_hover || s.scrollbar_drag.is_some();
-            p.rrect(
-                LAYER_POPUP,
-                sb.thumb.x,
-                sb.thumb.y,
-                sb.thumb.w,
-                sb.thumb.h,
-                sb.thumb.w * 0.5,
-                if active {
-                    p.pal.scroll_thumb_hover
-                } else {
-                    p.pal.scroll_thumb
-                },
-            );
+            let scrollbar = Scrollbar::new(sb.track, sb.thumb)
+                .hovered(s.scrollbar_hover)
+                .dragging(s.scrollbar_drag.is_some());
+            paint_scrollbar(p, LAYER_POPUP, &scrollbar);
         }
     }
     show_empty

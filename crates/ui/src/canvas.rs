@@ -1,5 +1,6 @@
 use glyphon::{Family, Weight};
 
+use crate::Icon;
 use crate::theme::{Palette, Rgba};
 
 /// 通用组件的绘制画布。
@@ -47,6 +48,20 @@ pub trait Canvas {
     ) -> f32;
 
     fn measure(&mut self, text: &str, size: f32, weight: Weight, family: Family<'static>) -> f32;
+
+    /// 在 `[x, y, w, h]` 内绘制一个 SVG 图标，`color` 同时作为着色与透明度。
+    #[allow(clippy::too_many_arguments)]
+    fn icon(
+        &mut self,
+        layer: usize,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        icon: Icon,
+        color: Rgba,
+        clip: Option<[f32; 4]>,
+    );
 
     fn line_h(size: f32) -> f32
     where

@@ -10,6 +10,7 @@ use glyphon::{
     Viewport,
 };
 
+use super::icon::*;
 use super::image::*;
 use super::scene::*;
 
@@ -93,6 +94,24 @@ const MAX_IMAGE_DECODE_THREADS: usize = 2;
 struct ImageSlot {
     page: usize,
     uv: [f32; 4],
+}
+
+/// 图标栅格缓存键：同一图标按像素尺寸与颜色拆分。
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct IconKey {
+    icon: ui::Icon,
+    size: u32,
+    color: [u32; 4],
+}
+
+impl IconKey {
+    fn new(icon: ui::Icon, size: u32, color: [f32; 4]) -> Self {
+        Self {
+            icon,
+            size,
+            color: color.map(f32::to_bits),
+        }
+    }
 }
 
 struct ImageShelf {
@@ -282,6 +301,10 @@ pub struct Gpu {
     image_caps: [u64; LAYER_COUNT],
     /// 每层图片按图集页分组的绘制区间：(页索引, 起始实例, 实例数)
     image_draws: [Vec<(usize, u32, u32)>; LAYER_COUNT],
+    icon_bufs: [wgpu::Buffer; LAYER_COUNT],
+    icon_caps: [u64; LAYER_COUNT],
+    icon_draws: [Vec<(usize, u32, u32)>; LAYER_COUNT],
+    icon_cache: HashMap<IconKey, ImageSlot>,
     image_pages: Vec<ImagePage>,
     image_cache: HashMap<PathBuf, Option<ImageSlot>>,
     image_fps: HashMap<PathBuf, (u64, u128)>,
@@ -527,6 +550,19 @@ impl Gpu {
             })
         });
         let image_caps = [4096u64; LAYER_COUNT];
+        let icon_bufs = std::array::from_fn(|i| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(match i {
+                    0 => "icon instances base",
+                    1 => "icon instances popup",
+                    _ => "icon instances modal",
+                }),
+                size: 4096,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
+        let icon_caps = [4096u64; LAYER_COUNT];
 
         let font_system = crate::platform::new_font_system();
         let swash_cache = SwashCache::new();
@@ -557,6 +593,10 @@ impl Gpu {
             image_bufs,
             image_caps,
             image_draws: std::array::from_fn(|_| Vec::new()),
+            icon_bufs,
+            icon_caps,
+            icon_draws: std::array::from_fn(|_| Vec::new()),
+            icon_cache: HashMap::new(),
             image_pages: Vec::new(),
             image_cache: HashMap::new(),
             image_fps: HashMap::new(),
@@ -860,6 +900,67 @@ impl Gpu {
             self.image_draws[layer] = ranges;
         }
 
+        // 栅格化并上传 SVG 图标：按 (图标, 像素尺寸, 颜色) 缓存，复用图片图集与管线
+        for layer in 0..LAYER_COUNT {
+            let mut grouped: Vec<(usize, ImageInst)> = Vec::new();
+            for ico in &scene.layers[layer].icons {
+                let px_size = (ico.rect[2].min(ico.rect[3]) * s).round().clamp(1.0, 256.0) as u32;
+                let key = IconKey::new(ico.icon, px_size, ico.color);
+                let slot = if let Some(slot) = self.icon_cache.get(&key) {
+                    *slot
+                } else {
+                    let Some(img) = rasterize_icon(ico.icon, px_size, ico.color) else {
+                        continue;
+                    };
+                    let slot = self.insert_decoded_image(&img);
+                    self.icon_cache.insert(key, slot);
+                    slot
+                };
+                let clip = ico.clip.unwrap_or([0.0, 0.0, scene.width, scene.height]);
+                grouped.push((
+                    slot.page,
+                    ImageInst {
+                        rect: [
+                            ico.rect[0] * s,
+                            ico.rect[1] * s,
+                            ico.rect[2] * s,
+                            ico.rect[3] * s,
+                        ],
+                        uv: slot.uv,
+                        clip: [clip[0] * s, clip[1] * s, clip[2] * s, clip[3] * s],
+                    },
+                ));
+            }
+            grouped.sort_by_key(|(page, _)| *page);
+            let insts: Vec<ImageInst> = grouped.iter().map(|(_, inst)| *inst).collect();
+            let bytes: &[u8] = bytemuck::cast_slice(&insts);
+            if self.icon_caps[layer] < bytes.len() as u64 {
+                let size = shape_buf_size(bytes.len() as u64);
+                self.icon_bufs[layer] = self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("icon instances"),
+                    size,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                self.icon_caps[layer] = size;
+            }
+            if !bytes.is_empty() {
+                self.queue.write_buffer(&self.icon_bufs[layer], 0, bytes);
+            }
+            let mut ranges = Vec::new();
+            let mut start = 0usize;
+            while start < grouped.len() {
+                let page = grouped[start].0;
+                let mut end = start + 1;
+                while end < grouped.len() && grouped[end].0 == page {
+                    end += 1;
+                }
+                ranges.push((page, start as u32, (end - start) as u32));
+                start = end;
+            }
+            self.icon_draws[layer] = ranges;
+        }
+
         // 准备文本
         for layer in 0..LAYER_COUNT {
             let texts = &scene.layers[layer].texts;
@@ -927,6 +1028,18 @@ impl Gpu {
                 pass.set_bind_group(0, &self.globals_bg, &[]);
                 pass.set_vertex_buffer(0, self.shape_bufs[layer].slice(..));
                 pass.draw(0..6, 0..shapes.len() as u32);
+            }
+            let icon_ranges = &self.icon_draws[layer];
+            if !icon_ranges.is_empty() {
+                pass.set_pipeline(&self.image_pipeline);
+                pass.set_bind_group(0, &self.globals_bg, &[]);
+                pass.set_vertex_buffer(0, self.icon_bufs[layer].slice(..));
+                for &(page, first, count) in icon_ranges {
+                    if let Some(page) = self.image_pages.get(page) {
+                        pass.set_bind_group(1, &page.bind_group, &[]);
+                        pass.draw(0..6, first..first + count);
+                    }
+                }
             }
             self.text_renderers[layer]
                 .render(&self.atlases[layer], &self.viewport, pass)

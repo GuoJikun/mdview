@@ -982,6 +982,7 @@ impl WindowApp {
             self.state.jump_match(true);
         } else if hits.more.hit(p) {
             self.state.find_menu_open = !self.state.find_menu_open;
+            self.state.find_menu_hover = false;
         } else if hits.close.hit(p) {
             self.state.close_find();
         } else if hits.replace_field.hit(p) && self.state.replace_open {
@@ -995,6 +996,7 @@ impl WindowApp {
         } else if self.state.hits.find_menu_item.hit(p) {
             self.state.toggle_find_scope();
             self.state.find_menu_open = false;
+            self.state.find_menu_hover = false;
         }
         true
     }

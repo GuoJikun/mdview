@@ -25,16 +25,16 @@ pub(crate) fn paint_findbar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut
     // expand
     let ex_r = Rect::new(left + pad, row1_y + 1.0, 24.0, 24.0);
     hits.find.expand = ex_r;
-    let _ = p.text_center_y(
+    paint_icon_button(
+        p,
         LAYER_POPUP,
-        if s.replace_open { "▾" } else { "▸" },
-        ex_r.x + 7.0,
-        ex_r.y + 12.0,
-        12.0,
-        Weight::NORMAL,
-        p.pal.icon,
-        Family::SansSerif,
-        None,
+        ex_r,
+        &IconButton::new(if s.replace_open {
+            Icon::ChevronDown
+        } else {
+            Icon::ChevronRight
+        })
+        .color(p.pal.icon),
     );
     // find field
     let fx = left + 32.0;
@@ -59,20 +59,11 @@ pub(crate) fn paint_findbar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut
     let mut tx = fx + fw - 74.0;
     for i in 0..3 {
         let r = Rect::new(tx, field_y + 3.0, 22.0, 20.0);
-        if toggle_on[i] {
-            p.rrect(LAYER_POPUP, r.x, r.y, r.w, r.h, 4.0, p.pal.accent);
-        }
-        let _ = p.text_center_y(
-            LAYER_POPUP,
-            toggle_labels[i],
-            r.x + 4.0,
-            r.y + 10.0,
-            11.0,
-            Weight::SEMIBOLD,
-            if toggle_on[i] { white() } else { p.pal.text2 },
-            Family::SansSerif,
-            None,
-        );
+        let toggle = ToggleButton::new(toggle_labels[i], toggle_on[i])
+            .font_size(11.0)
+            .weight(Weight::SEMIBOLD)
+            .radius(4.0);
+        paint_toggle_button(p, LAYER_POPUP, r, &toggle);
         match i {
             0 => hits.find.case = r,
             1 => hits.find.word = r,
@@ -108,7 +99,7 @@ pub(crate) fn paint_findbar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut
     );
     // buttons prev next more close
     let bx = left + 264.0;
-    let glyphs = ["↑", "↓", "⋯", "×"];
+    let glyphs = [Icon::ArrowUp, Icon::ArrowDown, Icon::Ellipsis, Icon::Close];
     let mut row = Row::new(bx, row1_y + 1.0, 24.0, 0.0);
     let rects = [
         row.place(24.0),
@@ -121,16 +112,13 @@ pub(crate) fn paint_findbar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut
     hits.find.more = rects[2];
     hits.find.close = rects[3];
     for (i, glyph) in glyphs.iter().enumerate() {
-        let _ = p.text_center_y(
+        paint_icon_button(
+            p,
             LAYER_POPUP,
-            glyph,
-            rects[i].x + 6.0,
-            rects[i].y + 12.0,
-            if i == 3 { 12.0 } else { 14.0 },
-            Weight::NORMAL,
-            p.pal.icon,
-            Family::SansSerif,
-            None,
+            rects[i],
+            &IconButton::new(*glyph)
+                .icon_size(if i == 3 { 14.0 } else { 16.0 })
+                .color(p.pal.icon),
         );
     }
 
@@ -150,40 +138,22 @@ pub(crate) fn paint_findbar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut
         paint_input(p, LAYER_POPUP, hits.find.replace_field, replace_field);
         let pr = Rect::new(rx + rw - 26.0, ry + 3.0, 22.0, 20.0);
         hits.find.preserve = pr;
-        if s.preserve_case {
-            p.rrect(LAYER_POPUP, pr.x, pr.y, pr.w, pr.h, 4.0, p.pal.accent);
-        }
-        let _ = p.text_center_y(
-            LAYER_POPUP,
-            "AB",
-            pr.x + 3.0,
-            pr.y + 10.0,
-            11.0,
-            Weight::SEMIBOLD,
-            if s.preserve_case {
-                white()
-            } else {
-                p.pal.text2
-            },
-            Family::SansSerif,
-            None,
-        );
+        let preserve = ToggleButton::new("AB", s.preserve_case)
+            .font_size(11.0)
+            .weight(Weight::SEMIBOLD)
+            .radius(4.0);
+        paint_toggle_button(p, LAYER_POPUP, pr, &preserve);
         let mut row = Row::new(left + 316.0, ry + 1.0, 24.0, 0.0);
         let r1 = row.place(24.0);
         let r2 = row.place(24.0);
         hits.find.replace_one = r1;
         hits.find.replace_all = r2;
-        for (r, glyph) in [(r1, "⇄"), (r2, "⇉")] {
-            let _ = p.text_center_y(
+        for (r, icon) in [(r1, Icon::Replace), (r2, Icon::ReplaceAll)] {
+            paint_icon_button(
+                p,
                 LAYER_POPUP,
-                glyph,
-                r.x + 5.0,
-                r.y + 12.0,
-                14.0,
-                Weight::NORMAL,
-                p.pal.icon,
-                Family::SansSerif,
-                None,
+                r,
+                &IconButton::new(icon).icon_size(16.0).color(p.pal.icon),
             );
         }
     }
@@ -191,29 +161,19 @@ pub(crate) fn paint_findbar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut
     if s.find_menu_open {
         let mx = left + w - 44.0 - 168.0;
         let my = top + 32.0;
-        hits.find_menu_item = Rect::new(mx + 4.0, my + 4.0, 160.0, 26.0);
-        let menu_div = Div::new(6.0, p.pal.tile_border, p.pal.control);
-        paint_div(p, LAYER_POPUP, Rect::new(mx, my, 168.0, 34.0), &menu_div);
-        let _ = p.text_center_y(
+        let entries = [MenuEntry::item("仅在选区内查找").checked(s.find_scope.is_some())];
+        let mut options = MenuOptions::compact();
+        options.checked_color = Some(p.pal.accent);
+        let layout = MenuLayout::new(Rect::new(mx, my, 168.0, 34.0), &entries, options);
+        hits.find_menu_item = layout
+            .row(0)
+            .unwrap_or(Rect::new(mx + 4.0, my + 4.0, 160.0, 26.0));
+        paint_menu_panel(
+            p,
             LAYER_POPUP,
-            if s.find_scope.is_some() { "✓" } else { "" },
-            mx + 10.0,
-            my + 17.0,
-            11.0,
-            Weight::NORMAL,
-            p.pal.accent,
-            Family::SansSerif,
-            None,
-        );
-        let _ = p.text_center_y(
-            LAYER_POPUP,
-            "仅在选区内查找",
-            mx + 28.0,
-            my + 17.0,
-            12.0,
-            Weight::NORMAL,
-            p.pal.text,
-            Family::SansSerif,
+            &layout,
+            &entries,
+            s.find_menu_hover.then_some(0),
             None,
         );
     }

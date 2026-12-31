@@ -14,20 +14,17 @@ pub(super) fn paint_sidebar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut
             side_h,
             p.pal.outline_bg,
         );
-        p.rect(
+        paint_divider(
+            p,
             LAYER_BASE,
-            g.sidebar_w - 1.0,
-            g.body_top,
-            1.0,
-            side_h,
-            p.pal.outline_border,
+            Rect::new(g.sidebar_w - 1.0, g.body_top, 1.0, side_h),
+            &Divider::vertical().color(p.pal.outline_border),
         );
         // 工作区文件侧栏：头部操作 + 搜索框 + 懒加载目录树 / 搜索结果
         if s.ws_root.is_some() {
             let (files_h, _) = s.ws_layout(&g);
             let top = g.body_top;
             let root = s.ws_root.as_ref().unwrap();
-            let clip_side = [0.0, top, OUTLINE_W, files_h];
             p.text(
                 LAYER_BASE,
                 &root.name,
@@ -39,11 +36,11 @@ pub(super) fn paint_sidebar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut
                 Some([8.0, top, 126.0, 26.0]),
             );
             let head_actions = [
-                ("new-file", "＋"),
-                ("new-folder", "夹"),
-                ("refresh", "刷"),
-                ("reveal-root", "显"),
-                ("close", "×"),
+                ("new-file", Icon::FilePlus),
+                ("new-folder", Icon::FolderPlus),
+                ("refresh", Icon::RefreshCw),
+                ("reveal-root", Icon::FolderOpen),
+                ("close", Icon::Close),
             ];
             let mut actions = Row::new(
                 g.sidebar_w - 4.0 - head_actions.len() as f32 * 18.0,
@@ -51,19 +48,10 @@ pub(super) fn paint_sidebar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut
                 20.0,
                 0.0,
             );
-            for (action, label) in head_actions {
+            for (action, icon) in head_actions {
                 let r = actions.place(18.0);
-                let _ = p.text_center_y(
-                    LAYER_BASE,
-                    label,
-                    r.x + 3.0,
-                    r.y + r.h * 0.5,
-                    12.0,
-                    Weight::NORMAL,
-                    p.pal.text2,
-                    Family::SansSerif,
-                    Some(clip_side),
-                );
+                let btn = IconButton::new(icon).icon_size(13.0).color(p.pal.text2);
+                paint_icon_button(p, LAYER_BASE, r, &btn);
                 hits.ws_head_buttons.push((action.to_string(), r));
             }
             // 搜索框 + Aa + 按文件名过滤
@@ -82,75 +70,20 @@ pub(super) fn paint_sidebar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut
             );
             paint_input(p, LAYER_BASE, search_r, search_field);
             hits.ws_search = search_r;
-            p.border_rect(
-                LAYER_BASE,
-                case_r.x,
-                case_r.y,
-                case_r.w,
-                case_r.h,
-                5.0,
-                1.0,
-                if s.ws_search_case {
-                    p.pal.accent
-                } else {
-                    p.pal.hairline
-                },
-                if s.ws_search_case {
-                    p.pal.accent_soft
-                } else {
-                    p.pal.control
-                },
-            );
-            p.text_center_y(
-                LAYER_BASE,
-                "Aa",
-                case_r.x + 3.0,
-                case_r.y + 12.0,
-                11.0,
-                Weight::NORMAL,
-                if s.ws_search_case {
-                    p.pal.accent
-                } else {
-                    p.pal.text2
-                },
-                Family::Monospace,
-                None,
-            );
+            let case_toggle = ToggleButton::new("Aa", s.ws_search_case)
+                .outlined()
+                .font_size(11.0)
+                .weight(Weight::NORMAL)
+                .family(Family::Monospace)
+                .radius(5.0);
+            paint_toggle_button(p, LAYER_BASE, case_r, &case_toggle);
             hits.ws_search_case = case_r;
-            p.border_rect(
-                LAYER_BASE,
-                filter_r.x,
-                filter_r.y,
-                filter_r.w,
-                filter_r.h,
-                5.0,
-                1.0,
-                if s.ws_filter_tree {
-                    p.pal.accent
-                } else {
-                    p.pal.hairline
-                },
-                if s.ws_filter_tree {
-                    p.pal.accent_soft
-                } else {
-                    p.pal.control
-                },
-            );
-            let _ = p.text_center_y(
-                LAYER_BASE,
-                "名",
-                filter_r.x + 4.0,
-                filter_r.y + 12.0,
-                11.0,
-                Weight::NORMAL,
-                if s.ws_filter_tree {
-                    p.pal.accent
-                } else {
-                    p.pal.text2
-                },
-                Family::SansSerif,
-                None,
-            );
+            let filter_toggle = ToggleButton::new("名", s.ws_filter_tree)
+                .outlined()
+                .font_size(11.0)
+                .weight(Weight::NORMAL)
+                .radius(5.0);
+            paint_toggle_button(p, LAYER_BASE, filter_r, &filter_toggle);
             hits.ws_search_filter = filter_r;
 
             let rows_y = top + 62.0;
@@ -207,9 +140,7 @@ pub(super) fn paint_sidebar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut
                         .path
                         .as_deref()
                         .is_some_and(|p| p.to_string_lossy().eq_ignore_ascii_case(&hit.path));
-                    if active {
-                        p.rrect(LAYER_BASE, r.x, r.y, r.w, r.h, 4.0, p.pal.outline_active_bg);
-                    }
+                    paint_list_row_bg(p, LAYER_BASE, r, active, false);
                     let loc = format!("{}:{}", hit.name, hit.line);
                     let lw = p
                         .measure(&loc, 11.0, Weight::MEDIUM, Family::SansSerif)
@@ -294,71 +225,40 @@ pub(super) fn paint_sidebar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut
                             .path
                             .as_deref()
                             .is_some_and(|p| workspace::same_path(&p.to_string_lossy(), &row.path));
-                    if active {
-                        p.rrect(LAYER_BASE, r.x, r.y, r.w, r.h, 4.0, p.pal.outline_active_bg);
-                    }
-                    let indent = 8.0 + row.depth.min(6) as f32 * 12.0;
-                    if row.dir {
-                        p.text(
-                            LAYER_BASE,
-                            if row.expanded { "▾" } else { "▸" },
-                            indent,
-                            ry + 4.0,
-                            12.0,
-                            Weight::NORMAL,
-                            p.pal.faint,
-                            Some(clip_rows),
-                        );
-                    }
-                    let actions: &[(&str, &str)] = if row.dir {
+                    let actions: &[(&str, Icon)] = if row.dir {
                         &[
-                            ("new-file", "新"),
-                            ("new-folder", "夹"),
-                            ("rename", "改"),
-                            ("reveal", "显"),
-                            ("delete", "删"),
+                            ("new-file", Icon::FilePlus),
+                            ("new-folder", Icon::FolderPlus),
+                            ("rename", Icon::Pencil),
+                            ("reveal", Icon::FolderOpen),
+                            ("delete", Icon::Trash),
                         ]
                     } else {
-                        &[("rename", "改"), ("reveal", "显"), ("delete", "删")]
+                        &[
+                            ("rename", Icon::Pencil),
+                            ("reveal", Icon::FolderOpen),
+                            ("delete", Icon::Trash),
+                        ]
                     };
                     let action_w = 15.0;
                     let actions_x = OUTLINE_W - 4.0 - actions.len() as f32 * action_w;
-                    let name_x = indent + 13.0;
-                    let name_clip_w = (actions_x - name_x - 2.0).max(20.0);
-                    p.text(
-                        LAYER_BASE,
-                        &row.name,
-                        name_x,
-                        ry + 4.0,
-                        13.0,
-                        if row.dir {
-                            Weight::MEDIUM
-                        } else {
-                            Weight::NORMAL
-                        },
-                        if active {
-                            p.pal.outline_active_fg
-                        } else if row.dir {
-                            p.pal.text2
-                        } else {
-                            p.pal.muted
-                        },
-                        Some([name_x - 2.0, ry, name_clip_w, 25.0]),
-                    );
+                    let tree_pad_right = ((r.x + r.w) - (actions_x - 2.0)).max(8.0);
+                    let tree_row = TreeRow::new(&row.name)
+                        .depth(row.depth)
+                        .expanded(row.dir.then_some(row.expanded))
+                        .selected(active)
+                        .dir(row.dir)
+                        .pad_right(tree_pad_right)
+                        .color(if row.dir { p.pal.text2 } else { p.pal.muted });
+                    paint_tree_row(p, LAYER_BASE, r, &tree_row);
                     let mut ax = Row::new(actions_x, ry + 4.0, 18.0, 0.0);
-                    for (action, label) in actions {
+                    for (action, icon) in actions {
                         let ar = ax.place(action_w);
-                        let _ = p.text_center_y(
-                            LAYER_BASE,
-                            label,
-                            ar.x + 1.0,
-                            ry + 13.0,
-                            10.5,
-                            Weight::NORMAL,
-                            p.pal.faint,
-                            Family::SansSerif,
-                            Some(clip_rows),
-                        );
+                        let btn = IconButton::new(*icon)
+                            .icon_size(11.0)
+                            .color(p.pal.faint)
+                            .radius(3.0);
+                        paint_icon_button(p, LAYER_BASE, ar, &btn);
                         hits.ws_row_actions.push((
                             action.to_string(),
                             row.path.clone(),
@@ -383,13 +283,11 @@ pub(super) fn paint_sidebar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut
                     );
                 }
             }
-            p.rect(
+            paint_divider(
+                p,
                 LAYER_BASE,
-                0.0,
-                g.body_top + files_h,
-                g.sidebar_w,
-                1.0,
-                p.pal.hairline,
+                Rect::new(0.0, g.body_top + files_h, g.sidebar_w, 1.0),
+                &Divider::horizontal(),
             );
             outline_start_y = g.body_top + files_h + 1.0;
         }
@@ -430,9 +328,6 @@ pub(super) fn paint_sidebar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut
             }
             let active = i == s.outline_active;
             let r = Rect::new(12.0, oy, OUTLINE_W - 24.0, 27.0);
-            if active {
-                p.rrect(LAYER_BASE, r.x, r.y, r.w, r.h, 4.0, p.pal.outline_active_bg);
-            }
             let indent = match h.level {
                 1 => 8.0,
                 2 => 18.0,
@@ -440,24 +335,18 @@ pub(super) fn paint_sidebar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut
                 4 => 42.0,
                 _ => 54.0,
             };
-            p.text(
-                LAYER_BASE,
-                &h.title,
-                12.0 + indent,
-                oy + 4.0,
-                13.0,
-                if h.level == 1 {
+            let list_row = ListRow::new(&h.title)
+                .indent(indent)
+                .selected(active)
+                .pad_left(0.0)
+                .pad_right(0.0)
+                .font_size(13.0)
+                .weight(if h.level == 1 {
                     Weight::SEMIBOLD
                 } else {
                     Weight::NORMAL
-                },
-                if active {
-                    p.pal.outline_active_fg
-                } else {
-                    p.pal.muted
-                },
-                Some([12.0, oy, OUTLINE_W - 24.0, 27.0]),
-            );
+                });
+            paint_list_row(p, LAYER_BASE, r, &list_row);
             hits.outline.push((i, r, h.y));
             oy += 28.0;
         }

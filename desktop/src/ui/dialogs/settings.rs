@@ -71,8 +71,8 @@ pub(super) fn paint_contents(
     paint_range(
         p,
         LAYER_MODAL,
-        Rect::new(range_slot.x, range_slot.y + 11.0, range_slot.w, 4.0),
-        0.0,
+        Rect::new(range_slot.x, range_slot.y, range_slot.w, 26.0),
+        &Range::new(0.0),
     );
     let font_size_text = format!("{:.0} px", s.prefs.font_size);
     let _ = paint_text(
@@ -98,8 +98,8 @@ pub(super) fn paint_contents(
     paint_range(
         p,
         LAYER_MODAL,
-        Rect::new(range_slot.x, range_slot.y + 11.0, range_slot.w, 4.0),
-        width_ratio,
+        Rect::new(range_slot.x, range_slot.y, range_slot.w, 26.0),
+        &Range::new(width_ratio),
     );
     let width_text = format!("{:.0} px", s.prefs.width);
     let _ = paint_text(

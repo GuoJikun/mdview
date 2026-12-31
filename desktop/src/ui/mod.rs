@@ -16,7 +16,7 @@ use crate::state::*;
 use app::workspace;
 use support::TextEncoding;
 
-use ui::{Canvas, components::*, layout::*};
+use ui::{Canvas, Icon, components::*, layout::*};
 
 mod dialogs;
 mod empty;
@@ -418,6 +418,21 @@ impl Canvas for Painter<'_> {
 
     fn measure(&mut self, text: &str, size: f32, weight: Weight, family: Family<'static>) -> f32 {
         Painter::measure(self, text, size, weight, family)
+    }
+
+    fn icon(
+        &mut self,
+        layer: usize,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        icon: Icon,
+        color: Rgba,
+        clip: Option<[f32; 4]>,
+    ) {
+        self.scene
+            .icon(layer, x, y, w, h, icon, color.to_array(), clip);
     }
 }
 
