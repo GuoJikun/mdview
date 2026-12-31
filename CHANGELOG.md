@@ -5,6 +5,14 @@
 
 ## [Unreleased]
 
+### 打包
+
+- 接入 `cargo-packager`：新增根目录 `Packager.toml`，支持 Windows NSIS（简中 / 英文安装界面、当前用户安装）、macOS app + dmg（ad-hoc 签名，待补 Developer ID）、Linux deb + AppImage；产物输出到忽略的 `dist/` 目录
+- 桌面端二进制统一命名为 `mdview`，版本继承 workspace `0.3.0`；关于弹窗版本号改读 `CARGO_PKG_VERSION`
+- 窗口启动时加载 `design/icons/export/64x64.png` 作为任务栏 / 窗口图标；Windows 通过 `build.rs` + `winresource` 嵌入 `icon.ico` 与 ProductName / FileDescription / 版本资源
+- 重建 `.github/workflows/release.yml`：标签校验、从 `CHANGELOG.md` 提取发布说明，多平台矩阵运行 `cargo packager --release` 并上传安装包
+- 新增 `.github/workflows/package.yml`：仅在 `gpu` 分支的每次推送（及手动触发）自动构建 Windows NSIS 安装包，并作为 Actions Artifact 保留 3 天
+
 ### 工程清理
 
 - 移除旧 Tauri / Vue 前端：删除 `src-tauri/`、`src/`、`public/`、`index.html` 与 Vite / Vitest / TypeScript / pnpm 配置，移除旧的 Tauri 发布流水线；桌面端只保留纯 Rust 自绘实现（winit + wgpu + cosmic-text / glyphon）

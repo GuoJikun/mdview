@@ -31,11 +31,12 @@ pub(super) fn paint_contents(
         &Text::new(APP_NAME, 15.0, Weight::SEMIBOLD, p.pal.text),
     );
     let version_r = brand.place(18.0);
+    let version_text = format!("版本 {}", env!("CARGO_PKG_VERSION"));
     let _ = paint_text(
         p,
         LAYER_MODAL,
         version_r,
-        &Text::new("版本 0.3.0", 12.0, Weight::NORMAL, p.pal.text3),
+        &Text::new(&version_text, 12.0, Weight::NORMAL, p.pal.text3),
     );
 
     body.skip(14.0);

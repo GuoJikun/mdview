@@ -54,12 +54,24 @@ cargo run -- --size 900x600 --snap shot.png path/to/file.md
 
 ```bash
 cargo check -p mdview-gpu                    # 检查桌面端
-cargo test -p mdview-gpu                     # 桌面端测试（含 tests/web_ime.rs）
+cargo test -p mdview-gpu -- --test-threads=1 # 桌面端测试（headless GPU 用例需串行）
 cargo test -p core -p markdown -p app -p support   # 内核 crate 测试
 cargo run -p cli -- <file> layout            # 停靠点表：列 / byte / 字符
 cargo run -p cli -- <file> spans             # 逐块投影，⟦⟧ 内为折叠标记
 cargo run -p cli -- <file> preview           # 生成可交互的验证页
 ```
+
+### 打包
+
+安装 `cargo-packager` 后在仓库根目录运行：
+
+```bash
+cargo install cargo-packager --version 0.11.8 --locked   # 首次
+cargo packager --release                                 # 当前平台默认格式
+cargo packager --release --formats nsis                  # Windows 安装包
+```
+
+产物输出到 `dist/`：Windows 为 NSIS 安装包，macOS 为 `.app` / `.dmg`，Linux 为 `.deb` / `.AppImage`。配置见 [`Packager.toml`](Packager.toml)。
 
 ### 目录
 

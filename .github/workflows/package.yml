@@ -1,0 +1,51 @@
+name: Package
+
+# 仅在 gpu 分支上，每次推送自动构建 Windows 安装包并保留在 Actions Artifact。
+# 版本标签发布仍由 release.yml 负责；main 分支暂不启用自动打包。
+on:
+  push:
+    branches:
+      - gpu
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Windows NSIS package
+    runs-on: windows-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: Install cargo-packager
+        run: cargo install cargo-packager --version 0.11.8 --locked
+
+      - name: Build and package
+        run: cargo packager --release --formats nsis
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: mdview-windows-x64-${{ github.run_number }}
+          path: dist/*.exe
+          retention-days: 3
+          if-no-files-found: error

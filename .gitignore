@@ -3,5 +3,6 @@
 .DS_Store
 .workbuddy
 /logs
+/dist
 # 设计稿的实机预览图：可由规范页重新生成，不入库
 /design/preview

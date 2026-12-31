@@ -86,7 +86,7 @@ fn main() {
     }
     let log_dir = init_logging();
     log::info!(
-        "启动 mdview-gpu v{} 日志目录={}{}",
+        "启动 mdview v{} 日志目录={}{}",
         env!("CARGO_PKG_VERSION"),
         log_dir
             .as_ref()

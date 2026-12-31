@@ -1,0 +1,72 @@
+# cargo-packager 配置（在仓库根目录运行：cargo packager --release）
+# 当前平台默认格式：Windows NSIS / macOS app + dmg / Linux deb + AppImage。
+# CI 可用 `--formats` 按平台覆盖；输出目录为 dist/。
+
+name = "mdview-gpu"
+product-name = "mdview"
+identifier = "dev.mdview.desktop"
+version = "0.3.0"
+category = "Productivity"
+publisher = "GuoJikun"
+authors = ["GuoJikun <GuoJikun@users.noreply.github.com>"]
+homepage = "https://github.com/GuoJikun/mdview"
+description = "A Typora-style WYSIWYG Markdown editor with a pure Rust GPU-rendered desktop."
+long-description = """
+mdview is a WYSIWYG Markdown editor whose parsing, editing kernel and text layout are all written in Rust. The desktop client is a self-drawn GPU window built with winit, wgpu and cosmic-text/glyphon.
+"""
+license-file = "LICENSE-MIT"
+
+icons = [
+  "design/icons/export/icon.ico",
+  "design/icons/export/icon.icns",
+  "design/icons/export/32x32.png",
+  "design/icons/export/64x64.png",
+  "design/icons/export/128x128.png",
+  "design/icons/export/128x128@2x.png",
+  "design/icons/export/icon.png",
+]
+
+binaries-dir = "target/release"
+binaries = [{ path = "mdview", main = true }]
+resources = ["LICENSE-MIT", "LICENSE-APACHE"]
+before-packaging-command = "cargo build --release -p mdview-gpu"
+out-dir = "dist"
+log-level = "info"
+
+[macos]
+minimum-system-version = "11.0"
+signing-identity = "-"
+
+[linux]
+generate-desktop-entry = true
+
+[deb]
+section = "editors"
+depends = [
+  "libc6 (>= 2.31)",
+  "libx11-6",
+  "libx11-xcb1",
+  "libxcb1",
+  "libxcb-dri3-0",
+  "libxkbcommon0",
+  "libxkbcommon-x11-0",
+  "libwayland-client0",
+  "libwayland-cursor0",
+  "libxrandr2",
+  "libxi6",
+  "libxcursor1",
+  "libxinerama1",
+  "libfontconfig1",
+  "libgl1",
+  "libvulkan1",
+]
+
+[windows]
+digest-algorithm = "sha256"
+allow-downgrades = true
+
+[nsis]
+installer-mode = "currentUser"
+languages = ["English", "SimpChinese"]
+display-language-selector = true
+installer-icon = "design/icons/export/icon.ico"

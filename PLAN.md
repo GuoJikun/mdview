@@ -207,7 +207,7 @@ byte   0  2  5  8  10
 - 图片只对「独立成段的 `![alt](src)`」做像素渲染；段落中间、列表 / 表格单元格内的行内混排图片仍按 alt 文本显示；SVG / data URL 不渲染，远程 `http(s)` 图片依赖系统 `curl` 下载到配置目录 `images/` 缓存，失败或无 `curl` 时回退 alt 文本；数学公式由纯 Rust 引擎 RaTeX 解析并栅格化为透明 PNG（缓存于配置目录 `images/math-*.png`，支持行内基线对齐与块级居中），不支持或非法公式回退源码文本；脚注引用显示 `[n]` 编号、定义按较小字号展示；
 - 工作区侧栏操作按钮与工具提示、右键菜单、文件名过滤已补齐，全文搜索仍无扩展名 / 路径过滤；
 - 查找正则基于 `regex`，不支持环视断言（`(?=)` / `(?<=)`）；
-- 尚未支持皮肤（HyperOS 4.0 / macOS · Mica 两套风格，当前只有明暗主题）、应用内更新检查、i18n 文案表、打包配置；原生半透明底材 Windows 只挂 Mica（Windows 10 回退纯色，不挂 Acrylic），Linux 回退纯色；多窗口只持久化主窗口位置 / 尺寸 / 最大化状态，重启不会恢复全部窗口，崩溃副本只在首个窗口提示恢复；
+- 尚未支持皮肤（HyperOS 4.0 / macOS · Mica 两套风格，当前只有明暗主题）、应用内更新检查、i18n 文案表；原生半透明底材 Windows 只挂 Mica（Windows 10 回退纯色，不挂 Acrylic），Linux 回退纯色；多窗口只持久化主窗口位置 / 尺寸 / 最大化状态，重启不会恢复全部窗口，崩溃副本只在首个窗口提示恢复；
 - 尚未支持菜单项助记符（Alt+字母）与菜单悬停高亮；当前通过 `F10` 或点击打开菜单后用方向键导航；
 - 点击大纲后高亮钉住项未做（尾部标题受最大滚动位置限制时会回到上一项）。
 
@@ -215,8 +215,8 @@ byte   0  2  5  8  10
 
 ## 8. 下一步（按推荐顺序）
 
-1. 打包配置与发布流程（本轮暂缓，后续再排期）。
-2. 皮肤、应用内更新、i18n 文案表等外壳能力与旧 Tauri 版对齐。
+1. 皮肤、应用内更新、i18n 文案表等外壳能力补齐。
+2. 完善打包签名（Windows Authenticode、macOS Developer ID 公证）与更新分发。
 
 ---
 
@@ -232,8 +232,12 @@ cargo run -- --size 900x600 --snap shot.png path/to/file.md   # 截真实文件
 
 cargo fmt --all
 cargo check -p mdview-gpu
-cargo test -p mdview-gpu                    # 含 tests/web_ime.rs
+cargo test -p mdview-gpu -- --test-threads=1
 cargo test -p core -p markdown -p app -p support
+
+# 打包（产物输出到 dist/）
+cargo packager --release
+cargo packager --release --formats nsis
 
 # 无头内核调试（二进制名 mdview）
 cargo run -p cli -- demo

@@ -86,6 +86,15 @@ impl WindowApp {
             ))
             .with_decorations(false)
             .with_visible(false);
+        if let Ok(icon_image) =
+            image::load_from_memory(include_bytes!("../../../design/icons/export/64x64.png"))
+        {
+            let rgba = icon_image.to_rgba8();
+            let (width, height) = rgba.dimensions();
+            if let Ok(icon) = winit::window::Icon::from_rgba(rgba.into_raw(), width, height) {
+                attrs = attrs.with_window_icon(Some(icon));
+            }
+        }
         if let Some((x, y)) = app.state.window_pos {
             attrs = attrs.with_position(LogicalPosition::new(x, y));
         }

@@ -1,9 +1,16 @@
 [package]
 name = "mdview-gpu"
-version = "0.0.1"
+version.workspace = true
 edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "mdview reimplemented as a fully self-drawn GPU window (winit + wgpu + cosmic-text/glyphon)"
+
+[[bin]]
+name = "mdview"
+path = "src/main.rs"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 
 [dependencies]
 wgpu = "30.0.1"
