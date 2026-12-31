@@ -1,6 +1,9 @@
 use bytemuck::{Pod, Zeroable};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::{Duration, Instant};
 
 use glyphon::{
     Cache, FontSystem, Resolution, SwashCache, TextArea, TextAtlas, TextBounds, TextRenderer,
@@ -139,6 +142,9 @@ pub struct Gpu {
     image_caps: [u64; LAYER_COUNT],
     image_cache: HashMap<PathBuf, Option<wgpu::BindGroup>>,
     image_fps: HashMap<PathBuf, (u64, u128)>,
+    image_pending: HashMap<PathBuf, (u64, u128, Receiver<Option<DecodedImage>>)>,
+    image_wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    last_image_check: Option<Instant>,
     sampler: wgpu::Sampler,
     pub font_system: FontSystem,
     pub swash_cache: SwashCache,
@@ -398,6 +404,9 @@ impl Gpu {
             image_caps,
             image_cache: HashMap::new(),
             image_fps: HashMap::new(),
+            image_pending: HashMap::new(),
+            image_wake: None,
+            last_image_check: None,
             sampler,
             font_system,
             swash_cache,
@@ -414,6 +423,11 @@ impl Gpu {
         let data: [f32; 4] = [physical_w.max(1) as f32, physical_h.max(1) as f32, 0.0, 0.0];
         self.queue
             .write_buffer(&self.globals_buf, 0, bytemuck::cast_slice(&data));
+    }
+
+    /// 注册图片后台解码完成后的唤醒回调（窗口端通过事件代理请求重绘）。
+    pub fn set_image_wake(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
+        self.image_wake = Some(wake);
     }
 
     /// 准备一帧：上传矩形实例、glyphon 文本，记录并提交渲染命令。
@@ -489,20 +503,79 @@ impl Gpu {
             .iter()
             .flat_map(|l| l.images.iter().map(|i| i.path.clone()))
             .collect();
+        // 收取后台线程已解码完成的图片并创建 GPU 纹理（避免滚动时主线程解码卡顿）
+        let pending_keys: Vec<PathBuf> = self.image_pending.keys().cloned().collect();
+        for path in pending_keys {
+            let result = match self
+                .image_pending
+                .get(&path)
+                .map(|(_, _, rx)| rx.try_recv())
+            {
+                Some(Ok(res)) => Some(Ok(res)),
+                Some(Err(TryRecvError::Disconnected)) => Some(Err(())),
+                Some(Err(TryRecvError::Empty)) | None => None,
+            };
+            let Some(res) = result else {
+                continue;
+            };
+            let Some((fp0, fp1, _)) = self.image_pending.remove(&path) else {
+                continue;
+            };
+            self.image_fps.insert(path.clone(), (fp0, fp1));
+            let entry = res.ok().flatten().map(|img| {
+                create_image_bind_group(
+                    &self.device,
+                    &self.queue,
+                    &self.image_bgl,
+                    &self.sampler,
+                    &img,
+                )
+            });
+            self.image_cache.insert(path, entry);
+        }
+
+        let validate_images = self
+            .last_image_check
+            .is_none_or(|t| t.elapsed() >= Duration::from_millis(500));
+        if validate_images {
+            self.last_image_check = Some(Instant::now());
+        }
+        let mut seen_paths = std::collections::HashSet::new();
         for path in paths {
-            let fp = image_file_fp(&path);
-            if self.image_cache.contains_key(&path) && self.image_fps.get(&path) == Some(&fp) {
+            if !seen_paths.insert(path.clone()) {
                 continue;
             }
-            self.image_fps.insert(path.clone(), fp);
-            let entry = decode_image_bind_group(
-                &self.device,
-                &self.queue,
-                &self.image_bgl,
-                &self.sampler,
-                &path,
-            );
-            self.image_cache.insert(path, entry);
+            if self.image_cache.contains_key(&path) {
+                if !validate_images || self.image_fps.get(&path) == Some(&image_file_fp(&path)) {
+                    continue;
+                }
+                self.image_cache.remove(&path);
+                self.image_fps.remove(&path);
+            }
+            if self.image_pending.contains_key(&path) {
+                continue;
+            }
+            let fp = image_file_fp(&path);
+            if let Some(wake) = self.image_wake.clone() {
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.image_pending.insert(path.clone(), (fp.0, fp.1, rx));
+                let decode_path = path.clone();
+                std::thread::spawn(move || {
+                    let img = decode_image_file(&decode_path);
+                    let _ = tx.send(img);
+                    wake();
+                });
+            } else {
+                self.image_fps.insert(path.clone(), fp);
+                let entry = decode_image_bind_group(
+                    &self.device,
+                    &self.queue,
+                    &self.image_bgl,
+                    &self.sampler,
+                    &path,
+                );
+                self.image_cache.insert(path, entry);
+            }
         }
 
         // 准备文本

@@ -59,6 +59,10 @@ struct WindowApp {
     pub(crate) backdrop_dark: Option<bool>,
     pub(crate) accesskit: Option<accesskit_winit::Adapter>,
     pub(crate) accesskit_dirty: bool,
+    /// 最近一次写到窗口的标题，避免拖动滚动条时每帧重复调用 SetWindowTextW
+    pub(crate) last_title: String,
+    pub(crate) last_cursor: Option<CursorIcon>,
+    pub(crate) last_ime_rect: Option<(f32, f32, f32, f32)>,
 }
 
 struct App {
@@ -247,6 +251,11 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::RemoteImage { window, url } => {
                 if let Some(app) = self.windows.get_mut(&window) {
                     app.state.remote_image_finished(&url);
+                    app.invalidate();
+                }
+            }
+            AppEvent::ImageReady { window } => {
+                if let Some(app) = self.windows.get_mut(&window) {
                     app.invalidate();
                 }
             }

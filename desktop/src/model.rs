@@ -14,6 +14,7 @@ pub(crate) enum AppEvent {
     ToastExpired { window: WindowId, token: u64 },
     NewWindow { initial_file: Option<PathBuf> },
     RemoteImage { window: WindowId, url: String },
+    ImageReady { window: WindowId },
     AccessKit(accesskit_winit::Event),
 }
 

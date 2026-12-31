@@ -602,30 +602,34 @@ impl WindowApp {
                 self.cursor_physical = (position.x, position.y);
                 let sc = self.state.scale as f64;
                 self.cursor = ((position.x / sc) as f32, (position.y / sc) as f32);
-                let hover = self.title_button_at(self.cursor);
-                if hover != self.state.hover_title {
-                    self.state.hover_title = hover;
-                    self.invalidate();
+                let dragging = self.state.scrollbar_drag.is_some();
+                if !dragging {
+                    let hover = self.title_button_at(self.cursor);
+                    if hover != self.state.hover_title {
+                        self.state.hover_title = hover;
+                        self.invalidate();
+                    }
+                    let tip = self.workspace_hover_tip();
+                    let tip_changed = self
+                        .state
+                        .hover_tip
+                        .as_ref()
+                        .map(|(text, rect)| Some((text.clone(), *rect)))
+                        .unwrap_or(None)
+                        != tip;
+                    if tip_changed {
+                        self.state.hover_tip = tip;
+                        self.invalidate();
+                    }
                 }
-                let tip = self.workspace_hover_tip();
-                let tip_changed = self
-                    .state
-                    .hover_tip
-                    .as_ref()
-                    .map(|(text, rect)| Some((text.clone(), *rect)))
-                    .unwrap_or(None)
-                    != tip;
-                if tip_changed {
-                    self.state.hover_tip = tip;
-                    self.invalidate();
-                }
-                let hover_scroll = self.state.scrollbar_drag.is_some()
+                let hover_scroll = dragging
                     || scrollbar_geom(&self.state).is_some_and(|sb| sb.track.hit(self.cursor));
                 if hover_scroll != self.state.scrollbar_hover {
                     self.state.scrollbar_hover = hover_scroll;
                     self.invalidate();
                 }
                 if let Some(offset) = self.state.scrollbar_drag {
+                    let old_scroll = self.state.doc().scroll_y;
                     if let Some(sb) = scrollbar_geom(&self.state) {
                         let room = (sb.view_h - sb.thumb.h).max(1.0);
                         let top = (self.cursor.1 - offset).clamp(sb.track.y, sb.track.y + room);
@@ -633,7 +637,9 @@ impl WindowApp {
                     } else {
                         self.state.scrollbar_drag = None;
                     }
-                    self.invalidate();
+                    if (self.state.doc().scroll_y - old_scroll).abs() > 0.001 {
+                        self.invalidate();
+                    }
                 } else if self.state.mouse_selecting && self.state.mode != Mode::Reading {
                     let p = self.cursor;
                     let g = self.state.geom();
@@ -713,6 +719,7 @@ impl WindowApp {
                         self.state.scrollbar_hover =
                             scrollbar_geom(&self.state).is_some_and(|sb| sb.track.hit(self.cursor));
                         if was_dragging {
+                            self.last_ime_rect = None;
                             self.invalidate();
                         }
                     }

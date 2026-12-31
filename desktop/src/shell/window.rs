@@ -49,6 +49,9 @@ impl WindowApp {
             backdrop_dark: None,
             accesskit: None,
             accesskit_dirty: true,
+            last_title: String::new(),
+            last_cursor: Some(CursorIcon::Default),
+            last_ime_rect: None,
         }
     }
 
@@ -140,6 +143,12 @@ impl WindowApp {
         }
         let gpu = create_window_gpu(window.clone());
         app.gpu = Some(gpu);
+        if let (Some(proxy), Some(gpu)) = (app.state.event_proxy.clone(), app.gpu.as_mut()) {
+            let wid = window.id();
+            gpu.gpu.set_image_wake(Arc::new(move || {
+                let _ = proxy.send_event(AppEvent::ImageReady { window: wid });
+            }));
+        }
         app.window = Some(window.clone());
         window.set_visible(true);
         app.needs_repaint = true;
@@ -387,6 +396,11 @@ impl WindowApp {
         if self.state.expire_toast(now) {
             self.invalidate();
         }
+        // 拖动滚动条期间推迟磁盘维护 / 外部文件探测 / 备份，避免周期性卡顿；
+        // 松手后的下一次 tick 会立即补做。
+        if self.state.scrollbar_drag.is_some() {
+            return;
+        }
         if let Some(at) = self.state.ws_search_pending {
             if now.duration_since(at) >= Duration::from_millis(180) {
                 self.state.ws_search_pending = None;
@@ -495,7 +509,7 @@ impl WindowApp {
         } else {
             false
         };
-        if self.accesskit_dirty || rebuilt {
+        if (self.accesskit_dirty || rebuilt) && self.state.scrollbar_drag.is_none() {
             self.update_accessibility();
         }
         let Some(scene) = self.scene_cache.as_ref() else {
@@ -511,11 +525,19 @@ impl WindowApp {
             return;
         }
         let title = self.state.window_title();
-        window.set_title(&title);
+        if self.last_title != title {
+            window.set_title(&title);
+            self.last_title = title;
+        }
         self.update_ime_cursor(&window);
     }
 
-    pub(crate) fn update_ime_cursor(&self, window: &Window) {
+    pub(crate) fn update_ime_cursor(&mut self, window: &Window) {
+        // 拖动滚动条时跳过 IME 位置更新（每帧调用 ImmSetCompositionWindow 会造成卡顿），
+        // 松手后的重绘会补一次最终位置。
+        if self.state.scrollbar_drag.is_some() {
+            return;
+        }
         let g = self.state.geom();
         let rect = self
             .state
@@ -531,13 +553,17 @@ impl WindowApp {
                 )
             })
             .unwrap_or((g.doc_x, g.doc_top, 2.0, 16.0));
+        if self.last_ime_rect == Some(rect) {
+            return;
+        }
+        self.last_ime_rect = Some(rect);
         window.set_ime_cursor_area(
             LogicalPosition::new(rect.0, rect.1),
             LogicalSize::new(rect.2, rect.3),
         );
     }
 
-    pub(crate) fn update_cursor_icon(&self, window: &Window) {
+    pub(crate) fn update_cursor_icon(&mut self, window: &Window) {
         let g = self.state.geom();
         let (x, y) = self.cursor;
         let edge = 6.0f32;
@@ -554,25 +580,26 @@ impl WindowApp {
             (_, _, true, _) | (_, _, _, true) => Some(CursorIcon::NsResize),
             _ => None,
         };
-        if let Some(ic) = icon {
-            window.set_cursor(ic);
-            return;
-        }
-        if self.state.scrollbar_drag.is_some()
+        let icon = if let Some(ic) = icon {
+            ic
+        } else if self.state.scrollbar_drag.is_some()
             || scrollbar_geom(&self.state).is_some_and(|sb| sb.track.hit(self.cursor))
         {
-            window.set_cursor(CursorIcon::Default);
-            return;
-        }
-        if y >= g.body_top && y <= g.body_bottom && x >= g.sidebar_w {
+            CursorIcon::Default
+        } else if y >= g.body_top && y <= g.body_bottom && x >= g.sidebar_w {
             if self.state.mode == Mode::Reading {
-                window.set_cursor(CursorIcon::Default);
+                CursorIcon::Default
             } else {
-                window.set_cursor(CursorIcon::Text);
+                CursorIcon::Text
             }
         } else {
-            window.set_cursor(CursorIcon::Default);
+            CursorIcon::Default
+        };
+        if self.last_cursor == Some(icon) {
+            return;
         }
+        self.last_cursor = Some(icon);
+        window.set_cursor(icon);
     }
 
     pub(crate) fn resize_edge(&self) -> Option<ResizeDirection> {
