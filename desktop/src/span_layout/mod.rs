@@ -37,6 +37,7 @@ pub struct Config<'a> {
     pub palette: &'a Palette,
     pub font_kind: FontKind,
     pub base_dir: Option<&'a Path>,
+    pub image_cache_dir: Option<&'a Path>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -47,6 +48,7 @@ pub(crate) struct TStyle {
     strike: bool,
     code: bool,
     link: bool,
+    math: bool,
     /// 任务列表复选框符号：强制走符号字体，避免 ☑ 回退到彩色 emoji 字形
     symbol: bool,
 }

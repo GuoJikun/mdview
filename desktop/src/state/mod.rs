@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -91,6 +92,7 @@ pub(crate) struct State {
     pub(crate) ws_search_pending: Option<Instant>,
     pub(crate) ws_context: Option<WsContextMenu>,
     ws_rows_cache: RefCell<Option<Vec<workspace::Row>>>,
+    remote_pending: HashSet<String>,
     pub(crate) hover_tip: Option<(String, Rect)>,
     pub(crate) recent: Vec<PathBuf>,
     pub(crate) toast: String,
@@ -163,6 +165,7 @@ impl State {
             ws_search_pending: None,
             ws_context: None,
             ws_rows_cache: RefCell::new(None),
+            remote_pending: HashSet::new(),
             hover_tip: None,
             recent: Vec::new(),
             toast: String::new(),
@@ -258,6 +261,7 @@ impl State {
         self.rebuild_layout(fs);
     }
     pub(crate) fn rebuild_layout(&mut self, fs: &mut FontSystem) {
+        self.prefetch_remote_images();
         let key = self.layout_key();
         if self
             .layout_key
@@ -278,6 +282,7 @@ impl State {
             .and_then(|p| p.parent())
             .map(|p| p.to_path_buf())
             .or_else(|| std::env::current_dir().ok());
+        let cache_dir = persist::config_dir().join("images");
         let cfg = span_layout::Config {
             content_width: g.content_w.max(120.0),
             font_size: self.prefs.font_size,
@@ -286,6 +291,7 @@ impl State {
             palette: &pal,
             font_kind: self.prefs.font,
             base_dir: base_dir.as_deref(),
+            image_cache_dir: Some(cache_dir.as_path()),
         };
         let layout = {
             let active = self.active.min(self.docs.len().saturating_sub(1));
@@ -295,6 +301,69 @@ impl State {
         self.layout = Some(layout);
         self.layout_key = Some(key);
     }
+    /// 排版前扫描文档里的远程图片：缓存命中直接显示；未命中则后台用系统 curl
+    /// 下载到配置目录的 `images/` 缓存（URL 做 FNV 哈希命名、临时文件原子改名），
+    /// 完成后投递 `RemoteImage` 事件触发重排。同一 URL 下载中不会重复发起请求。
+    fn prefetch_remote_images(&mut self) {
+        let urls: Vec<String> = self
+            .doc()
+            .app
+            .parsed
+            .blocks
+            .iter()
+            .flat_map(|block| block.spans.iter())
+            .filter(|span| matches!(span.kind, markdown::SpanKind::Image))
+            .filter_map(|span| span.style.link.as_deref())
+            .filter_map(crate::images::remote_url)
+            .collect();
+        if urls.is_empty() {
+            return;
+        }
+        let Some(proxy) = self.event_proxy.clone() else {
+            return;
+        };
+        let Some(window) = self.event_window else {
+            return;
+        };
+        let cache_dir = persist::config_dir().join("images");
+        if std::fs::create_dir_all(&cache_dir).is_err() {
+            return;
+        }
+        for url in urls {
+            let path = crate::images::remote_cache_path(&cache_dir, &url);
+            if path.is_file() || !self.remote_pending.insert(url.clone()) {
+                continue;
+            }
+            let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+            let proxy = proxy.clone();
+            std::thread::spawn(move || {
+                let ok = std::process::Command::new("curl")
+                    .arg("-L")
+                    .arg("--fail")
+                    .arg("--silent")
+                    .arg("--show-error")
+                    .arg("--max-time")
+                    .arg("15")
+                    .arg("-o")
+                    .arg(&tmp)
+                    .arg(&url)
+                    .status()
+                    .is_ok_and(|status| status.success())
+                    && std::fs::rename(&tmp, &path).is_ok();
+                if !ok {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+                let _ = proxy.send_event(AppEvent::RemoteImage { window, url });
+            });
+        }
+    }
+
+    /// 后台远程图片请求结束：清除 in-flight 标记并让下次绘制重排版。
+    pub(crate) fn remote_image_finished(&mut self, url: &str) {
+        self.remote_pending.remove(url);
+        self.layout_key = None;
+    }
+
     /// Toast 提示：显示 3 秒后自动收起。
     pub(crate) fn toast(&mut self, s: impl Into<String>) {
         self.toast = s.into();

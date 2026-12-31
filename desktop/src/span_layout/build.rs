@@ -250,7 +250,7 @@ fn build_block(
     let mut images = Vec::new();
 
     if let Some((url, _alt)) = sole_image(block) {
-        if let Some(path) = crate::images::resolve(cfg.base_dir, &url) {
+        if let Some(path) = crate::images::resolve(cfg.base_dir, cfg.image_cache_dir, &url) {
             if let Some((iw, ih)) = crate::images::dims(&path) {
                 let scale = (width / iw as f32).min(1.0).max(0.01);
                 let w = (iw as f32 * scale).min(width);
@@ -324,6 +324,20 @@ fn build_block(
             },
             14.0,
             width - 14.0,
+            0.0,
+            0.0,
+        ),
+        MdKind::FootnoteDefinition { .. } => (
+            BaseStyle {
+                family: cfg.font_kind,
+                size: body_size * 0.94,
+                line_height: body_lh * 0.94,
+                weight: Weight::NORMAL,
+                color: pal.muted,
+                italic: false,
+            },
+            12.0,
+            width - 12.0,
             0.0,
             0.0,
         ),

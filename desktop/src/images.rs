@@ -31,19 +31,55 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// 把 Markdown 图片地址解析成本地文件路径。
-pub fn resolve(base_dir: Option<&Path>, src: &str) -> Option<PathBuf> {
+/// 规范化远程图片地址：`http(s)` 或协议相对 `//`。
+pub fn remote_url(raw: &str) -> Option<String> {
+    let mut src = raw.trim();
+    if src.starts_with('<') && src.ends_with('>') && src.len() > 2 {
+        src = &src[1..src.len() - 1];
+    }
+    if src.starts_with("//") {
+        return Some(format!("https:{src}"));
+    }
+    if src.starts_with("http://") || src.starts_with("https://") {
+        return Some(src.to_owned());
+    }
+    None
+}
+
+fn fnv1a(text: &str) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in text.as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+pub fn remote_cache_key(raw: &str) -> String {
+    let normalized = remote_url(raw).unwrap_or_else(|| raw.trim().to_owned());
+    format!("{:016x}", fnv1a(&normalized))
+}
+
+pub fn remote_cache_path(cache_dir: &Path, raw: &str) -> PathBuf {
+    cache_dir.join(format!("{}.img", remote_cache_key(raw)))
+}
+
+/// 把 Markdown 图片地址解析成可读的本地文件路径。
+///
+/// 本地图片仍限制在文档目录内；远程 `http(s)` 图片只读取下载缓存目录中已经存在的
+/// 文件（下载与缓存由桌面端 `State::prefetch_remote_images` 负责，避免排版路径阻塞）。
+pub fn resolve(base_dir: Option<&Path>, cache_dir: Option<&Path>, src: &str) -> Option<PathBuf> {
+    if let Some(url) = remote_url(src) {
+        let dir = cache_dir?;
+        let path = remote_cache_path(dir, &url);
+        return path.is_file().then_some(path);
+    }
     let mut src = src.trim();
     // 去掉 markdown 的 <...> 包裹
     if src.starts_with('<') && src.ends_with('>') && src.len() > 2 {
         src = &src[1..src.len() - 1];
     }
-    if src.is_empty()
-        || src.starts_with("http://")
-        || src.starts_with("https://")
-        || src.starts_with("data:")
-        || src.starts_with("//")
-    {
+    if src.is_empty() || src.starts_with("data:") {
         return None;
     }
     // 去掉可选的 query / fragment
@@ -85,4 +121,40 @@ pub fn dims(path: &Path) -> Option<(u32, u32)> {
     image::image_dimensions(path)
         .ok()
         .filter(|(w, h)| *w > 0 && *h > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_cache_key_is_stable_and_normalizes_scheme_relative() {
+        let a = remote_cache_key("https://example.com/a.png");
+        assert_eq!(a, remote_cache_key("<https://example.com/a.png>"));
+        assert_eq!(
+            remote_cache_key("//example.com/a.png"),
+            remote_cache_key("https://example.com/a.png")
+        );
+        assert_ne!(a, remote_cache_key("https://example.com/b.png"));
+        assert_eq!(a.len(), 16);
+    }
+
+    #[test]
+    fn resolve_remote_only_hits_existing_cache() {
+        let dir = std::env::temp_dir().join(format!(
+            "mdview-img-cache-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let url = "https://example.com/remote.png";
+        assert!(resolve(None, Some(&dir), url).is_none());
+        let path = remote_cache_path(&dir, url);
+        std::fs::write(&path, b"x").unwrap();
+        assert_eq!(resolve(None, Some(&dir), url), Some(path));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

@@ -244,6 +244,12 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::NewWindow { initial_file } => {
                 self.spawn_window(event_loop, initial_file, false);
             }
+            AppEvent::RemoteImage { window, url } => {
+                if let Some(app) = self.windows.get_mut(&window) {
+                    app.state.remote_image_finished(&url);
+                    app.invalidate();
+                }
+            }
             AppEvent::AccessKit(event) => {
                 let window_id = event.window_id;
                 if let Some(app) = self.windows.get_mut(&window_id) {

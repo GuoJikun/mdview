@@ -112,9 +112,12 @@ pub(crate) fn span_style(span: &Span) -> TStyle {
         semibold: false,
         italic: s.emphasis,
         strike: s.strikethrough,
-        code: s.code || matches!(span.kind, SpanKind::Code | SpanKind::Math { .. }),
-        link: matches!(span.kind, SpanKind::Link)
-            || (!matches!(span.kind, SpanKind::Image) && s.link.is_some()),
+        code: s.code || matches!(span.kind, SpanKind::Code),
+        link: matches!(
+            span.kind,
+            SpanKind::Link | SpanKind::FootnoteReference { .. }
+        ) || (!matches!(span.kind, SpanKind::Image) && s.link.is_some()),
+        math: matches!(span.kind, SpanKind::Math { .. }),
         symbol: false,
     }
 }

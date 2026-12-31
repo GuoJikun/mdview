@@ -1,4 +1,3 @@
-
 use super::*;
 use crate::block::item_marker;
 
@@ -605,6 +604,15 @@ fn footnotes_are_numbered_by_first_reference_and_definitions_are_blocks() {
         })
         .collect();
     assert_eq!(nums, vec![1, 2, 1]);
+    let texts: Vec<_> = parsed.blocks[0]
+        .spans
+        .iter()
+        .filter_map(|s| match s.kind {
+            SpanKind::FootnoteReference { .. } => Some(s.text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts, vec!["[1]", "[2]", "[1]"]);
 }
 
 #[test]

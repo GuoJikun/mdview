@@ -63,6 +63,12 @@ pub(crate) fn attrs_for(
     if style.code {
         a = a.family(Family::Monospace);
     }
+    if style.math {
+        a = a
+            .family(Family::Serif)
+            .style(Style::Italic)
+            .color(gc(pal.link));
+    }
     if style.strike {
         a = a.strikethrough().strikethrough_color(gc(pal.muted));
     }

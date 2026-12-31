@@ -13,6 +13,7 @@ use winit::window::WindowId;
 pub(crate) enum AppEvent {
     ToastExpired { window: WindowId, token: u64 },
     NewWindow { initial_file: Option<PathBuf> },
+    RemoteImage { window: WindowId, url: String },
     AccessKit(accesskit_winit::Event),
 }
 

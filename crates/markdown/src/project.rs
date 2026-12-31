@@ -524,6 +524,7 @@ pub fn parse(src: &str, options: Options) -> ParseResult {
         for span in &mut spans {
             if let SpanKind::FootnoteReference { label, number } = &mut span.kind {
                 *number = numbers.get(label).copied().unwrap_or(0);
+                span.text = format!("[{number}]");
             }
         }
         let byte = ranges[index].clone();

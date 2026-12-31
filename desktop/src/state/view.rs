@@ -327,4 +327,32 @@ mod tests {
         assert!(shown.contains('前') && shown.contains('图') && shown.contains('后'));
         assert!(!shown.contains("![") && !shown.contains("missing.png"));
     }
+
+    #[test]
+    fn math_and_footnote_refs_render_as_visible_formulas_and_numbers() {
+        let mut gpu = crate::render::create_headless_gpu();
+        let mut st = State::new();
+        st.window_size = (900.0, 600.0);
+        st.scale = 1.0;
+        st.docs[0] = Doc::from_text(
+            1,
+            None,
+            "公式 $E=mc^2$ 与脚注[^a]\n\n[^a]: 注释内容".into(),
+            TextEncoding::Utf8,
+        );
+        st.ensure_layout(&mut gpu.font_system);
+        let lay = st.layout.as_ref().unwrap();
+        let mut shown = String::new();
+        for t in &lay.texts {
+            if let Some(buf) = lay.buffers.get(t.buf) {
+                for run in buf.layout_runs() {
+                    shown.push_str(run.text);
+                }
+            }
+        }
+        assert!(shown.contains("E=mc^2"), "公式应显示内容: {shown:?}");
+        assert!(!shown.contains('$'), "公式定界符应被折叠: {shown:?}");
+        assert!(shown.contains("[1]"), "脚注引用应显示编号: {shown:?}");
+        assert!(shown.contains("注释内容"), "脚注正文应可见: {shown:?}");
+    }
 }
