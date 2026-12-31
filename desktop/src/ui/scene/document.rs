@@ -412,17 +412,6 @@ pub(super) fn paint_document(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mu
             hits.scroll_track = sb.track;
             hits.scroll_thumb = sb.thumb;
             let active = s.scrollbar_hover || s.scrollbar_drag.is_some();
-            if active {
-                p.rrect(
-                    LAYER_POPUP,
-                    sb.track.x,
-                    sb.track.y,
-                    sb.track.w,
-                    sb.track.h,
-                    sb.track.w * 0.5,
-                    p.pal.scroll_track,
-                );
-            }
             p.rrect(
                 LAYER_POPUP,
                 sb.thumb.x,

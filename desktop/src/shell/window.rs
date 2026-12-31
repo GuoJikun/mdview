@@ -866,6 +866,7 @@ impl WindowApp {
                     let _ = view_h;
                     self.state.doc_mut().scroll_y = (y - 80.0).clamp(0.0, max);
                 }
+                self.state.ensure_outline_visible();
             }
             "doc-start" => {
                 let d = self.state.doc_mut();

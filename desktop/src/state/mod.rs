@@ -103,6 +103,8 @@ pub(crate) struct State {
     pub(crate) event_proxy: Option<EventLoopProxy<AppEvent>>,
     pub(crate) event_window: Option<WindowId>,
     pub(crate) outline_active: usize,
+    /// 大纲列表当前顶部行索引（滚轮手动滚动，随当前标题自动跟随）
+    pub(crate) outline_scroll: usize,
     pub(crate) layout: Option<DocLayout>,
     layout_key: Option<LayoutKey>,
     block_cache: span_layout::BlockCache,
@@ -176,6 +178,7 @@ impl State {
             event_proxy: None,
             event_window: None,
             outline_active: 0,
+            outline_scroll: 0,
             layout: None,
             layout_key: None,
             block_cache: Default::default(),
@@ -584,6 +587,7 @@ impl State {
         }
         self.focus_field = FocusField::Doc;
         self.outline_active = 0;
+        self.outline_scroll = 0;
         self.scroll_to_caret = true;
     }
     pub(crate) fn discard_recovery(&mut self) {

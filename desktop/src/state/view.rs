@@ -21,25 +21,73 @@ impl State {
         self.doc_mut().scroll_y = ratio.clamp(0.0, 1.0) * max;
         self.sync_outline();
     }
-    /// 按真实标题坐标同步当前大纲项（基准线在正文顶部下方 80px，不用滚动百分比）。
-    pub(crate) fn sync_outline(&mut self) {
-        let Some(lay) = &self.layout else {
+    /// 侧栏大纲区域：返回（标题起点 y、可显示行数），工作区打开时在大纲上半部分之下。
+    pub(crate) fn outline_layout(&self, g: &Geom) -> (f32, usize) {
+        let mut start_y = g.body_top;
+        if self.ws_root.is_some() {
+            let (files_h, _) = self.ws_layout(g);
+            start_y = g.body_top + files_h + 1.0;
+        }
+        let avail = (g.body_bottom - 20.0 - (start_y + 46.0)).max(0.0);
+        (start_y, (avail / 28.0).floor() as usize)
+    }
+    pub(crate) fn outline_visible_rows(&self) -> usize {
+        let g = self.geom();
+        self.outline_layout(&g).1
+    }
+    pub(crate) fn scroll_outline_by(&mut self, delta: isize) {
+        let len = self.layout.as_ref().map(|l| l.outline.len()).unwrap_or(0);
+        if len == 0 {
+            self.outline_scroll = 0;
+            return;
+        }
+        let visible = self.outline_visible_rows().max(1);
+        let max = len.saturating_sub(visible) as isize;
+        self.outline_scroll = (self.outline_scroll as isize + delta).clamp(0, max) as usize;
+    }
+    /// 当前标题滚出可视区域时自动调整大纲滚动位置。
+    pub(crate) fn ensure_outline_visible(&mut self) {
+        let Some(len) = self.layout.as_ref().map(|l| l.outline.len()) else {
             return;
         };
-        if lay.outline.is_empty() {
-            self.outline_active = 0;
+        if len == 0 {
+            self.outline_scroll = 0;
             return;
         }
-        let baseline = self.doc().scroll_y + 80.0;
-        let mut active = 0usize;
-        for (i, h) in lay.outline.iter().enumerate() {
-            if h.y <= baseline {
-                active = i;
-            } else {
-                break;
-            }
+        let visible = self.outline_visible_rows().max(1);
+        let max_start = len.saturating_sub(visible);
+        let active = self.outline_active.min(len.saturating_sub(1));
+        if active < self.outline_scroll {
+            self.outline_scroll = active;
+        } else if active >= self.outline_scroll + visible {
+            self.outline_scroll = active + 1 - visible;
         }
+        self.outline_scroll = self.outline_scroll.min(max_start);
+    }
+    /// 按真实标题坐标同步当前大纲项（基准线在正文顶部下方 80px，不用滚动百分比）。
+    pub(crate) fn sync_outline(&mut self) {
+        let active = {
+            let Some(lay) = &self.layout else {
+                return;
+            };
+            if lay.outline.is_empty() {
+                self.outline_active = 0;
+                self.outline_scroll = 0;
+                return;
+            }
+            let baseline = self.doc().scroll_y + 80.0;
+            let mut active = 0usize;
+            for (i, h) in lay.outline.iter().enumerate() {
+                if h.y <= baseline {
+                    active = i;
+                } else {
+                    break;
+                }
+            }
+            active
+        };
         self.outline_active = active;
+        self.ensure_outline_visible();
     }
 }
 
@@ -470,6 +518,46 @@ mod tests {
             m.x,
             m.x + m.w
         );
+    }
+
+    #[test]
+    fn outline_scrolls_with_wheel_and_follows_active_heading() {
+        let mut gpu = crate::render::create_headless_gpu();
+        let mut st = State::new();
+        st.window_size = (900.0, 360.0);
+        st.scale = 1.0;
+        let mut src = String::new();
+        for i in 0..30 {
+            src.push_str(&format!("# 标题 {i}\n\n正文 {i}\n\n"));
+        }
+        st.docs[0] = Doc::from_text(1, None, src, TextEncoding::Utf8);
+        st.ensure_layout(&mut gpu.font_system);
+        let total = st.layout.as_ref().unwrap().outline.len();
+        assert_eq!(total, 30);
+        let visible = st.outline_visible_rows();
+        assert!(
+            visible > 0 && visible + 4 < total,
+            "visible={visible} total={total}"
+        );
+
+        st.scroll_outline_by(5);
+        assert_eq!(st.outline_scroll, 5);
+        st.scroll_outline_by(1000);
+        assert_eq!(st.outline_scroll, total - visible);
+        st.scroll_outline_by(-1000);
+        assert_eq!(st.outline_scroll, 0);
+
+        let max = st.max_scroll();
+        st.docs[0].scroll_y = max;
+        st.sync_outline();
+        let active = st.outline_active;
+        assert_eq!(active, total - 1, "滚动到底应高亮最后一个标题");
+        assert!(
+            st.outline_scroll <= active && active < st.outline_scroll + visible,
+            "当前标题应滚动到可视区域: active={active}, scroll={}, visible={visible}",
+            st.outline_scroll
+        );
+        assert!(st.outline_scroll > 0, "长大纲应自动向下跟随当前标题");
     }
 
     #[test]

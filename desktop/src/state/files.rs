@@ -13,6 +13,7 @@ impl State {
             self.active = i;
             self.focus_field = FocusField::Doc;
             self.outline_active = 0;
+            self.outline_scroll = 0;
             self.toast(format!(
                 "已打开：{}",
                 abs.file_name()
@@ -46,6 +47,7 @@ impl State {
                 }
                 self.focus_field = FocusField::Doc;
                 self.outline_active = 0;
+                self.outline_scroll = 0;
                 self.push_recent(&abs);
                 let inside_ws = self
                     .ws_root
@@ -246,6 +248,7 @@ impl State {
         self.active = self.docs.len() - 1;
         self.focus_field = FocusField::Doc;
         self.outline_active = 0;
+        self.outline_scroll = 0;
         self.toast("已新建文档");
     }
     pub(crate) fn new_file(&mut self) {
@@ -260,6 +263,7 @@ impl State {
             self.active = i;
             self.focus_field = FocusField::Doc;
             self.outline_active = 0;
+            self.outline_scroll = 0;
         }
     }
     /// 请求关闭标签页：脏文档先弹确认，干净文档直接关闭。
@@ -292,6 +296,7 @@ impl State {
             }
         }
         self.outline_active = 0;
+        self.outline_scroll = 0;
     }
     /// 插入图片：选中的图片复制到文档同级 `assets/` 再写相对路径；重名自动改名，未保存的文档退回绝对路径。
     pub(crate) fn insert_image_dialog(&mut self) {

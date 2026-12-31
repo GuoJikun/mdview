@@ -416,10 +416,10 @@ pub(super) fn paint_sidebar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut
                 None,
             );
         }
-        let avail = (g.body_bottom - 20.0 - (outline_start_y + 46.0)).max(0.0);
-        let visible_rows = (avail / 28.0).floor() as usize;
-        let outline_start = if visible_rows > 0 && s.outline_active >= visible_rows {
-            (s.outline_active + 1 - visible_rows).min(outline.len().saturating_sub(1))
+        let (_, visible_rows) = s.outline_layout(g);
+        let outline_start = if visible_rows > 0 {
+            s.outline_scroll
+                .min(outline.len().saturating_sub(visible_rows))
         } else {
             0
         };

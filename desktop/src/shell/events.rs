@@ -349,6 +349,7 @@ impl WindowApp {
                 self.state.outline_active = i;
                 let max = self.state.max_scroll();
                 self.state.doc_mut().scroll_y = (y - 80.0).clamp(0.0, max);
+                self.state.ensure_outline_visible();
                 return;
             }
         }
@@ -519,7 +520,17 @@ impl WindowApp {
                 MouseScrollDelta::LineDelta(_, y) => y,
                 MouseScrollDelta::PixelDelta(pos) => pos.y as f32 / 40.0,
             };
-            if self.state.ws_root.is_some() {
+            let dir = if step < 0.0 {
+                1
+            } else if step > 0.0 {
+                -1
+            } else {
+                0
+            };
+            let outline_top = self.state.outline_layout(&g).0;
+            if self.state.ws_root.is_none() || p.1 >= outline_top {
+                self.state.scroll_outline_by(dir);
+            } else if self.state.ws_root.is_some() {
                 let query = self.state.ws_search.trim().to_string();
                 let n = if query.is_empty() {
                     self.state.ws_rows().len()
@@ -529,13 +540,6 @@ impl WindowApp {
                 if n > 0 {
                     let visible = self.state.ws_visible_rows().max(1);
                     let max = n.saturating_sub(visible) as isize;
-                    let dir = if step < 0.0 {
-                        1
-                    } else if step > 0.0 {
-                        -1
-                    } else {
-                        0
-                    };
                     let cur = self.state.ws_scroll as isize;
                     self.state.ws_scroll = (cur + dir).clamp(0, max) as usize;
                 }
