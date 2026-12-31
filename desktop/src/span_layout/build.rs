@@ -115,7 +115,14 @@ pub(crate) fn build_layout(
         let key = if is_image {
             String::new()
         } else {
-            src.get(block.byte.clone()).unwrap_or("").to_owned()
+            let mut key = src.get(block.byte.clone()).unwrap_or("").to_owned();
+            if let Some((s, e)) = cfg.active_math
+                && block.byte.start <= s
+                && e <= block.byte.end
+            {
+                key.push_str(&format!("\0math:{s}:{e}"));
+            }
+            key
         };
         if !is_image {
             if let Some(cached) = cache.get(&key) {
@@ -401,6 +408,7 @@ fn build_block(
                 size: base_style.size,
                 line_height: base_style.line_height,
                 cache_dir: cfg.image_cache_dir,
+                active_math: cfg.active_math,
             };
             let mut inline = match &block.kind {
                 MdKind::List { .. } => build_list_inline(src, block, pal, math_cfg),

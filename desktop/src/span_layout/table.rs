@@ -54,6 +54,7 @@ pub(crate) fn render_table(
                         size,
                         line_height: cell_lh,
                         cache_dir: cfg.image_cache_dir,
+                        active_math: cfg.active_math,
                     },
                 );
                 let base = BaseStyle {

@@ -2904,7 +2904,7 @@ dependencies = [
  "markdown",
  "pollster",
  "pulldown-cmark",
- "ratex-layout 0.1.16",
+ "ratex-layout",
  "ratex-parser",
  "ratex-render",
  "ratex-types",
@@ -4181,16 +4181,6 @@ checksum = "575eb89e2ab455fe9618b5f06d1838dff40064642d8ec454fedf14852d2ed0a3"
 [[package]]
 name = "ratex-layout"
 version = "0.1.16"
-dependencies = [
- "ratex-font",
- "ratex-parser",
- "ratex-types",
- "serde_json",
-]
-
-[[package]]
-name = "ratex-layout"
-version = "0.1.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "667f0b07c558d07d77c53208d90a5bd1918cbe5f76c1c36f3547bf08bc3d625a"
 dependencies = [
@@ -4238,7 +4228,7 @@ dependencies = [
  "ratex-font",
  "ratex-font-loader",
  "ratex-katex-fonts",
- "ratex-layout 0.1.16 (registry+https://github.com/rust-lang/crates.io-index)",
+ "ratex-layout",
  "ratex-parser",
  "ratex-types",
  "ratex-unicode-font",

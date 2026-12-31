@@ -473,38 +473,130 @@ mod tests {
     }
 
     #[test]
-    fn inline_math_caret_uses_rendered_box_positions() {
+    fn focused_math_switches_to_exact_source_editing() {
         let mut gpu = crate::render::create_headless_gpu();
         let mut st = State::new();
         st.window_size = (900.0, 600.0);
         st.scale = 1.0;
-        st.docs[0] = Doc::from_text(1, None, "$E=mc^2$".into(), TextEncoding::Utf8);
+        st.docs[0] = Doc::from_text(1, None, "前 $\\frac{a}{b}$ 后".into(), TextEncoding::Utf8);
+        st.ensure_layout(&mut gpu.font_system);
+        let g = st.geom();
+        let lay = st.layout.as_ref().unwrap();
+        assert_eq!(lay.maths.len(), 1, "未聚焦公式应显示渲染图片");
+        let m = lay.maths[0].clone();
+        assert_eq!(&st.docs[0].text[m.src_start..m.src_end], "\\frac{a}{b}");
+
+        // 点击渲染后的公式中间，先映射到公式源码内部，随后聚焦进入源码编辑态。
+        let hit = hit_doc(
+            &st,
+            (g.doc_x + m.x + m.w * 0.5, g.doc_top + m.y + m.h * 0.5),
+        )
+        .unwrap();
+        assert!(
+            hit > m.src_start && hit < m.src_end,
+            "点击公式中间应进入公式内部: {hit} not in {}..{}",
+            m.src_start,
+            m.src_end
+        );
+        st.docs[0].focus = hit;
+        st.docs[0].anchor = hit;
         st.ensure_layout(&mut gpu.font_system);
         let lay = st.layout.as_ref().unwrap();
-        let m = lay.maths[0].clone();
-        let text = &st.docs[0].text;
-        assert_eq!(&text[m.src_start..m.src_end], "E=mc^2");
-        let x_at = |src: usize| lay.caret_rect(text, src).expect("应有光标")[0];
-        let after_c = x_at(m.src_start + 4);
-        let after_sup = x_at(m.src_start + 6);
         assert!(
-            after_c > m.x + m.w * 0.85,
-            "c 后光标应按渲染盒位置靠近上标而不是源码中点: after_c={after_c}, m.x={}, m.w={}",
-            m.x,
-            m.w
+            lay.maths.is_empty(),
+            "聚焦公式后应切换为源码编辑，不再画公式图片"
         );
+        let mut shown = String::new();
+        for t in &lay.texts {
+            if let Some(buf) = lay.buffers.get(t.buf) {
+                for run in buf.layout_runs() {
+                    shown.push_str(run.text);
+                }
+            }
+        }
+        assert!(shown.contains("\\frac{a}{b}"), "源码应可见: {shown:?}");
+
+        // 源码编辑态每个字符都有精确光标与点击映射（分式分子/分母不再按列挤压）。
+        let text = st.docs[0].text.clone();
+        let mut prev_x = f32::NEG_INFINITY;
+        for pos in m.src_start + 1..m.src_end {
+            if !text.is_char_boundary(pos) {
+                continue;
+            }
+            let cr = lay.caret_rect(&text, pos).expect("公式源码位置应有光标");
+            assert!(
+                cr[0] > prev_x,
+                "源码字符光标应逐字节前进: pos={pos} x={}",
+                cr[0]
+            );
+            prev_x = cr[0];
+            let hit2 = hit_doc(
+                &st,
+                (g.doc_x + cr[0] + 0.1, g.doc_top + cr[1] + cr[3] * 0.5),
+            )
+            .unwrap();
+            assert_eq!(hit2, pos, "点击源码光标位置应精确命中同一字符边界");
+        }
+
+        // 直接修改分式内部源码并重建排版，仍然是源码编辑态。
+        let edit_at = m.src_start + "\\frac{a".len();
+        st.docs[0].click_byte(edit_at, false);
+        st.docs[0].clamp();
+        assert_eq!(st.docs[0].focus, edit_at, "应定位到分式内部的源码位置");
+        st.docs[0].insert_text("x");
+        st.ensure_layout(&mut gpu.font_system);
         assert!(
-            after_sup > after_c && after_sup <= m.x + m.w + 0.5,
-            "上标后光标应到公式右缘: after_sup={after_sup}"
+            st.docs[0].text.contains("\\frac{ax}{b}"),
+            "应能直接编辑分式内部源码: {}",
+            st.docs[0].text
         );
-        // 点击 c 后的渲染位置，命中源码应回到 c 之后的停靠点附近。
-        let g = st.geom();
-        let click_x = m.x + m.w * ((after_c - m.x) / m.w);
-        let hit = hit_doc(&st, (g.doc_x + click_x, g.doc_top + m.y + m.h * 0.5)).unwrap();
+        assert!(st.layout.as_ref().unwrap().maths.is_empty());
+
+        // 光标移出公式后恢复渲染显示。
+        st.docs[0].focus = 0;
+        st.docs[0].anchor = 0;
+        st.ensure_layout(&mut gpu.font_system);
         assert_eq!(
-            hit,
-            m.src_start + 4,
-            "点击渲染位置应映射回对应的源码字符边界"
+            st.layout.as_ref().unwrap().maths.len(),
+            1,
+            "离开公式应恢复图片渲染"
+        );
+    }
+
+    #[test]
+    fn display_math_focused_source_editing() {
+        let mut gpu = crate::render::create_headless_gpu();
+        let mut st = State::new();
+        st.window_size = (900.0, 600.0);
+        st.scale = 1.0;
+        st.docs[0] = Doc::from_text(
+            1,
+            None,
+            "$$\n\\frac{a}{b}\n$$\n\n尾".into(),
+            TextEncoding::Utf8,
+        );
+        st.docs[0].focus = st.docs[0].text.len();
+        st.docs[0].anchor = st.docs[0].focus;
+        st.ensure_layout(&mut gpu.font_system);
+        let lay = st.layout.as_ref().unwrap();
+        assert_eq!(lay.maths.len(), 1);
+        let m = lay.maths[0].clone();
+        st.docs[0].focus = m.src_start + 6;
+        st.docs[0].anchor = st.docs[0].focus;
+        st.ensure_layout(&mut gpu.font_system);
+        let lay = st.layout.as_ref().unwrap();
+        assert!(lay.maths.is_empty(), "块级公式聚焦也应切源码编辑");
+        let mut shown = String::new();
+        for t in &lay.texts {
+            if let Some(buf) = lay.buffers.get(t.buf) {
+                for run in buf.layout_runs() {
+                    shown.push_str(run.text);
+                }
+            }
+        }
+        assert!(
+            shown.contains("\\frac{a}{b}"),
+            "块级公式源码应可见: {shown:?}"
         );
     }
 
@@ -520,6 +612,8 @@ mod tests {
             "$$\n\\frac{a}{b}\n$$\n\n尾".into(),
             TextEncoding::Utf8,
         );
+        st.docs[0].focus = st.docs[0].text.len();
+        st.docs[0].anchor = st.docs[0].focus;
         st.ensure_layout(&mut gpu.font_system);
         let g = st.geom();
         let lay = st.layout.as_ref().unwrap();

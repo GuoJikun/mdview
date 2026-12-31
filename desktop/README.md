@@ -8,7 +8,7 @@
 - GPU：`wgpu`（圆角矩形 SDF 实例化管线 + glyphon 文本管线；Windows 走 DX12 `DxgiFromVisual` DirectComposition 交换链 + `PreMultiplied` alpha，macOS 走 Metal `PostMultiplied` 透明 surface）
 - 原生半透明底材：`window-vibrancy` 挂 Windows 11 Mica / macOS vibrancy（`desktop/src/backdrop.rs`）；底材不可用（Windows 10、Linux、接口失败）时自动回退不透明纯色
 - 文本排版：`cosmic-text` / `glyphon`（字体回退、CJK、断行、字形图集）
-- 数学公式排版与光标：纯 Rust 引擎 RaTeX（`ratex-parser` / `ratex-layout` / `ratex-render`，内嵌 KaTeX 字体），解析 TeX 后按行内基线 / 块级居中栅格化为透明 PNG 并缓存到配置目录 `images/math-*.png`；`vendor/ratex-layout` 本地补丁保留 AST 源码区间并导出布局盒绝对坐标，公式光标与选区按渲染后的布局盒位置映射而非源码均匀插值
+- 数学公式排版与编辑：纯 Rust 引擎 RaTeX（`ratex-parser` / `ratex-layout` / `ratex-render`，内嵌 KaTeX 字体），解析 TeX 后按行内基线 / 块级居中栅格化为透明 PNG 并缓存到配置目录 `images/math-*.png`；未聚焦显示渲染结果，光标进入公式后切换为 Typora 式源码编辑，光标与选区按源码字符精确定位
 - 剪贴板：`arboard`；系统文件对话框：`rfd`
 - Markdown 解析与状态机：复用工作区内核 `crates/markdown`（`pulldown-cmark` 整篇解析产出 `spans + hidden`）、`crates/app`（`AppState` / `Message`）、`crates/core`（`Document` / `Transaction`）
 
@@ -40,7 +40,7 @@
   - 标题字号层级、粗体 / 斜体 / 删除线 / 行内代码 / 链接
   - 列表项目符号、有序编号、任务列表复选框、嵌套缩进
   - 引用左侧竖线与弱化文字
-  - 数学公式：`$...$` 行内公式与 `$$...$$` 块级公式接入 RaTeX 排版（分式、根号、积分上下限、矩阵等），以透明 PNG 覆盖在文本流占位符上；非法公式自动回退源码样式；
+  - 数学公式：`$...$` 行内公式与 `$$...$$` 块级公式接入 RaTeX 排版（分式、根号、积分上下限、矩阵等），以透明 PNG 覆盖在文本流占位符上；聚焦公式切换为 Typora 式源码编辑，离开后恢复渲染；非法公式自动回退源码显示；
   - 代码块等宽字体 + 背景 + 语言标签 + **轻量语法着色**（完整 15 类 token 的 GitHub 浅 / 深色配色：注释斜体、宏加粗、diff 增删行带底色，覆盖 Rust、JS/TS、Python、Go、C 系、Java/Kotlin/C#/Swift、Shell、SQL、JSON、YAML/TOML、HTML/CSS、Lua、Ruby 系、diff 等）
   - GFM 表格真实网格（表头底色、单元格边框、行内格式、按 `:---:` / `---:` 应用列对齐）
   - 独立成段的图片按真实文件像素渲染（`image` 解码 + GPU 纹理管线，PNG / JPEG / GIF / WebP；相对路径限制在文档所在目录内，文件改动后自动重新解码；按正文宽度等比缩放，不放大超过原尺寸）。图片块在所见即所得里是**原子**：光标进入时仍显示图片并画聚焦描边（不展开源码），Backspace / Delete 整段删除图片，方向键跳到前后块，插入其它按键不写进隐藏源码；改路径 / alt 到源码视图（`Ctrl+3`）
@@ -97,7 +97,7 @@ cargo run -- --selftest
 
 ## 已知边界
 
-- 图片只对「独立成段的 `![alt](src)`」做像素渲染；段落中间、列表 / 表格单元格内的行内混排图片仍按 alt 文本显示；SVG / data URL 不渲染（退回 alt 文本）；远程 `http(s)` 图片由系统 `curl` 下载到配置目录 `images/` 缓存，失败时回退 alt 文本；数学公式由纯 Rust 引擎 RaTeX 排版并栅格化为透明 PNG（缓存于配置目录 `images/math-*.png`，支持行内基线对齐与块级居中），非法公式回退源码文本；脚注引用显示 `[n]` 编号；
+- 图片只对「独立成段的 `![alt](src)`」做像素渲染；段落中间、列表 / 表格单元格内的行内混排图片仍按 alt 文本显示；SVG / data URL 不渲染（退回 alt 文本）；远程 `http(s)` 图片由系统 `curl` 下载到配置目录 `images/` 缓存，失败时回退 alt 文本；数学公式由纯 Rust 引擎 RaTeX 排版并栅格化为透明 PNG（缓存于配置目录 `images/math-*.png`，支持行内基线对齐与块级居中），聚焦时切换为 Typora 式源码编辑以精确修改分式 / 上下标，非法公式回退源码文本；脚注引用显示 `[n]` 编号；
 - 工作区侧栏的目录行操作按钮以简洁文字（新 / 夹 / 改 / 显 / 删）呈现，带悬停提示与右键菜单；
 - 查找正则基于 Rust `regex`，不支持环视断言（`(?=)` / `(?<=)`）；
 - 尚未支持皮肤（HyperOS 4.0 / macOS · Mica 两套风格，当前只有明暗主题）、应用内更新检查、i18n 文案表、打包配置；原生半透明底材 Windows 只挂 Mica（Windows 10 回退纯色，不挂 Acrylic），Linux 回退纯色；多窗口只持久化主窗口的位置 / 尺寸 / 最大化状态，重启不会恢复全部窗口，崩溃副本只在首个窗口提示恢复；

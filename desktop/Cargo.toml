@@ -25,7 +25,7 @@ window-vibrancy = "0.8"
 accesskit = "0.25.2"
 accesskit_winit = { version = "0.34.2", default-features = false, features = ["rwh_06"] }
 ratex-parser = { version = "0.1.16", default-features = false }
-ratex-layout = { path = "../vendor/ratex-layout", default-features = false }
+ratex-layout = { version = "0.1.16", default-features = false }
 ratex-types = "0.1.16"
 ratex-render = { version = "0.1.16", default-features = false, features = ["embed-fonts"] }
 

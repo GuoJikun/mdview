@@ -27,6 +27,7 @@ pub(crate) struct MathCfg<'a> {
     pub(crate) size: f32,
     pub(crate) line_height: f32,
     pub(crate) cache_dir: Option<&'a Path>,
+    pub(crate) active_math: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Copy)]
@@ -85,7 +86,6 @@ impl InlineOut {
             src_start: src.start,
             src_end: src.end.max(src.start),
             atom: false,
-            atom_map: None,
         });
         self.segs.push(ISeg {
             range: dstart..dend,
@@ -104,14 +104,12 @@ impl InlineOut {
         let dstart = self.text.len();
         self.text.push('\u{FFFC}');
         let dend = self.text.len();
-        let atom_map = Some(image.anchors.clone());
         self.map.push(MapSeg {
             disp_start: dstart,
             disp_end: dend,
             src_start: span.byte.start,
             src_end: span.byte.end.max(span.byte.start),
             atom: true,
-            atom_map,
         });
         self.segs.push(ISeg {
             range: dstart..dend,
@@ -150,7 +148,6 @@ impl InlineOut {
                 src_start: span.byte.start,
                 src_end: span.byte.end.max(span.byte.start),
                 atom: false,
-                atom_map: None,
             });
         } else {
             let n = text.chars().count();
@@ -165,7 +162,6 @@ impl InlineOut {
                     src_start: span.byte.start + s0,
                     src_end: span.byte.start + s1,
                     atom: false,
-                    atom_map: None,
                 });
             }
             let _ = n;
@@ -208,7 +204,12 @@ pub(crate) fn build_inline(
         let style = span_style(span);
         match &span.kind {
             SpanKind::Math { display } => {
-                if let Some(image) = crate::math::render(
+                let active = math.active_math == Some((span.byte.start, span.byte.end));
+                if active {
+                    // Typora 式：正在编辑的公式显示源码，光标与选区完全按源码字符定位。
+                    // 整段 1:1 映射，避免 Markdown 反斜杠转义规则吃掉 TeX 命令字符。
+                    out.push_whole(span.text.as_str(), span.byte.clone(), style, None);
+                } else if let Some(image) = crate::math::render(
                     span.text.as_str(),
                     *display,
                     math.size,
@@ -415,7 +416,10 @@ pub(crate) fn build_list_inline(
         let style = span_style(span);
         match &span.kind {
             SpanKind::Math { display } => {
-                if let Some(image) = crate::math::render(
+                let active = math.active_math == Some((span.byte.start, span.byte.end));
+                if active {
+                    out.push_whole(span.text.as_str(), span.byte.clone(), style, None);
+                } else if let Some(image) = crate::math::render(
                     span.text.as_str(),
                     *display,
                     math.size,

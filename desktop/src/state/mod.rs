@@ -45,6 +45,8 @@ struct LayoutKey {
     revision: u64,
     style: LayoutStyleKey,
     path: Option<PathBuf>,
+    /// 当前正在编辑的数学公式源码区间（Typora 式聚焦切源码）
+    active_math: Option<(usize, usize)>,
 }
 
 pub(crate) struct State {
@@ -234,6 +236,27 @@ impl State {
     pub(crate) fn geom(&self) -> Geom {
         geom(self, self.window_size.0, self.window_size.1)
     }
+    fn active_math_range(&self) -> Option<(usize, usize)> {
+        if self.mode != Mode::Wysiwyg {
+            return None;
+        }
+        let doc = self.doc();
+        if doc.source_active {
+            return None;
+        }
+        let focus = doc.focus.min(doc.text.len());
+        for block in &doc.app.parsed.blocks {
+            for span in &block.spans {
+                if matches!(span.kind, markdown::SpanKind::Math { .. })
+                    && focus >= span.byte.start
+                    && focus <= span.byte.end
+                {
+                    return Some((span.byte.start, span.byte.end));
+                }
+            }
+        }
+        None
+    }
     fn layout_key(&self) -> LayoutKey {
         let g = self.geom();
         let doc = self.doc();
@@ -250,6 +273,7 @@ impl State {
                 content_width: g.content_w.to_bits(),
             },
             path: doc.path.clone(),
+            active_math: self.active_math_range(),
         }
     }
     /// 只有排版输入变化时才重新解析排版；滚动 / 选区 / 悬停只重画场景。
@@ -292,6 +316,7 @@ impl State {
             font_kind: self.prefs.font,
             base_dir: base_dir.as_deref(),
             image_cache_dir: Some(cache_dir.as_path()),
+            active_math: key.active_math,
         };
         let layout = {
             let active = self.active.min(self.docs.len().saturating_sub(1));

@@ -6,11 +6,8 @@
 //! 解析或渲染失败时返回 `None`，调用方回退到源码文本显示。
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
-use ratex_layout::{
-    LayoutOptions, SourceBox, layout, to_display_list, to_source_boxes, validate_layout,
-};
+use ratex_layout::{LayoutOptions, layout, to_display_list, validate_layout};
 use ratex_render::{RenderOptions, render_to_png};
 use ratex_types::color::Color;
 use ratex_types::math_style::MathStyle;
@@ -28,92 +25,6 @@ pub(crate) struct MathImage {
     pub(crate) height: f32,
     /// 基线到图像顶部的距离（逻辑像素）
     pub(crate) ascent: f32,
-    /// 公式源码每个 byte 边界到图片宽度上的归一化光标 x（0..1）。
-    /// 由 RaTeX 布局盒的源码区间生成，长度等于公式源码字节数 + 1。
-    pub(crate) anchors: Arc<Vec<f32>>,
-}
-
-/// 把 RaTeX 布局盒的源码区间转换为源码 byte 边界 → 公式宽度比例的光标映射。
-fn build_source_anchors(src: &str, boxes: &[SourceBox], width: f64) -> Vec<f32> {
-    let width = width.max(1e-6);
-    let mut anchors = vec![0.0f32; src.len() + 1];
-    let leaves: Vec<&SourceBox> = boxes
-        .iter()
-        .filter(|b| {
-            !boxes.iter().any(|o| {
-                o.src_end > o.src_start
-                    && o.src_start >= b.src_start
-                    && o.src_end <= b.src_end
-                    && (o.src_end - o.src_start) < (b.src_end - b.src_start)
-            })
-        })
-        .collect();
-    if leaves.is_empty() {
-        return anchors;
-    }
-    let clamp_x = |x: f64| (x / width).clamp(0.0, 1.0) as f32;
-    let mut last = 0.0f32;
-    for off in 0..=src.len() {
-        if !src.is_char_boundary(off) {
-            anchors[off] = last;
-            continue;
-        }
-        if off == 0 {
-            anchors[off] = 0.0;
-            last = 0.0;
-            continue;
-        }
-        if off == src.len() {
-            anchors[off] = 1.0;
-            last = 1.0;
-            continue;
-        }
-        let mut best: Option<&SourceBox> = None;
-        for b in &leaves {
-            if b.src_start <= off && off <= b.src_end {
-                let len = b.src_end - b.src_start;
-                let best_len = best.map_or(usize::MAX, |x| x.src_end - x.src_start);
-                if len < best_len {
-                    best = Some(b);
-                }
-            }
-        }
-        let x = if let Some(b) = best {
-            let len = (b.src_end - b.src_start).max(1) as f64;
-            let frac = ((off - b.src_start) as f64 / len).clamp(0.0, 1.0);
-            b.x + b.width * frac
-        } else {
-            let left = leaves
-                .iter()
-                .filter(|b| b.src_end <= off)
-                .max_by_key(|b| b.src_end);
-            let right = leaves
-                .iter()
-                .filter(|b| b.src_start >= off)
-                .min_by_key(|b| b.src_start);
-            match (left, right) {
-                (None, None) => 0.0,
-                (Some(_), None) => width,
-                (None, Some(r)) => r.x,
-                (Some(l), Some(r)) => {
-                    let dl = off.saturating_sub(l.src_end);
-                    let dr = r.src_start.saturating_sub(off);
-                    let lx = l.x + l.width;
-                    if dl < dr {
-                        lx
-                    } else if dr < dl {
-                        r.x
-                    } else {
-                        (lx + r.x) * 0.5
-                    }
-                }
-            }
-        };
-        let norm = clamp_x(x);
-        anchors[off] = norm;
-        last = norm;
-    }
-    anchors
 }
 
 pub(crate) fn render(
@@ -149,8 +60,6 @@ pub(crate) fn render(
         let tree = layout(&nodes, &opts);
         validate_layout(&tree).ok()?;
         let list = to_display_list(&tree);
-        let source_boxes = to_source_boxes(&tree);
-        let anchors = Arc::new(build_source_anchors(src, &source_boxes, list.width));
         let (width, height, depth) = (list.width, list.height, list.depth);
         if !width.is_finite()
             || !height.is_finite()
@@ -190,7 +99,6 @@ pub(crate) fn render(
             width: logical_w.max(1.0),
             height: logical_h,
             ascent,
-            anchors,
         })
     }));
     result.ok().flatten()
@@ -288,29 +196,5 @@ mod tests {
     fn invalid_formula_returns_none_for_source_fallback() {
         let dir = std::env::temp_dir().join(format!("mdview-math-bad-{}", std::process::id()));
         assert!(render(r"\frac{a}{", false, 16.0, hex(0x1f2328), Some(&dir)).is_none());
-    }
-
-    #[test]
-    fn source_anchors_follow_rendered_layout() {
-        let dir = std::env::temp_dir().join(format!("mdview-math-anchor-{}", std::process::id()));
-        let src = "E=mc^2";
-        let img = render(src, false, 16.0, hex(0x1f2328), Some(&dir)).unwrap();
-        assert_eq!(img.anchors.len(), src.len() + 1);
-        // 光标位置来自 RaTeX 布局盒宽度，而不是源码字符均匀插值：
-        // 'E=mc' 实际很宽，'^2' 的小上标挤在末尾。
-        let after_c = img.anchors[4];
-        let after_sup = img.anchors[6];
-        assert!(
-            after_c > 0.85,
-            "c 后光标应贴近小上标之前: {after_c} anchors={:?}",
-            img.anchors
-        );
-        assert!(
-            after_sup > after_c && after_sup > 0.95,
-            "上标 2 后光标应到公式右缘: {after_sup}"
-        );
-        assert!((img.anchors[0]).abs() < f32::EPSILON);
-        assert!((img.anchors[src.len()] - 1.0).abs() < f32::EPSILON);
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

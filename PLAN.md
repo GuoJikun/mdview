@@ -56,7 +56,7 @@
 | `winit 0.30` | 窗口 / 事件 | 无边框窗口，自绘标题栏、拖动、边缘缩放、最大化；IME 与拖放事件 |
 | `wgpu 30` | GPU 渲染 | 圆角矩形 SDF 实例化管线、文本图集管线、图片纹理管线 |
 | `cosmic-text 0.19` / `glyphon 0.12` | 文本排版与绘制 | 字体回退、CJK、断行、字形图集；按 `spans` 构建 Buffer |
-| `ratex-parser` / `ratex-layout` / `ratex-render 0.1.16` | 数学公式排版与栅格化 | 纯 Rust、无 JS / WebView / DOM；解析 TeX、输出 DisplayList 并内嵌 KaTeX 字体渲染透明 PNG；`vendor/ratex-layout` 本地补丁把 AST 源码区间保留到布局盒并导出绝对坐标用于光标映射 |
+| `ratex-parser` / `ratex-layout` / `ratex-render 0.1.16` | 数学公式排版与栅格化 | 纯 Rust、无 JS / WebView / DOM；解析 TeX、输出 DisplayList 并内嵌 KaTeX 字体渲染透明 PNG；光标聚焦公式时切换为源码编辑（Typora 式） |
 | `encoding_rs 0.8` | 编码读写 | 严格 UTF-8（含 BOM）优先，失败退 GB18030，按原编码写回 |
 | `arboard` / `rfd` / `image` / `regex` | 剪贴板 / 文件对话框 / 图片解码 / 查找替换 | 全部纯 Rust 或系统 API |
 
@@ -186,7 +186,7 @@ byte   0  2  5  8  10
 - 标题层级、粗体 / 斜体 / 删除线 / 行内代码 / 链接、列表 / 有序编号 / 任务复选框 / 嵌套缩进、引用、代码块（背景、语言标签、语法着色）、GFM 表格真实网格与列对齐、分隔线；
 - 独立成段图片按真实文件像素绘制（GPU 纹理管线、相对路径限制在文档目录内、文件改动自动重载）；图片块是原子节点，光标进入画聚焦描边、Backspace/Delete 整段删除、方向键跳过；
 - 点击 / 拖选 / Shift 扩选 / 双击选词 / 拖到边缘自动滚动，上下移动保持期望列，视觉行 Home/End，PageUp/PageDown；
-- 输入、IME、回车 / Shift+Enter、Tab、Backspace/Delete、撤销 / 重做、复制剪切走内核 `Message`；富文本剪贴板复制同时写 `text/html`，粘贴把网页 / Word 的 HTML 转回 Markdown（`app::clipboard`）；菜单支持 F10 / 方向键 / Enter 导航，弹窗与确认框有 Tab 焦点陷阱；通过 AccessKit 暴露自绘界面语义树与动作；数学公式用纯 Rust 引擎 RaTeX 排版并栅格化为透明 PNG（行内按占位字符精确排版、块级居中、非法公式回退源码），脚注引用显示 `[n]`，远程 http(s) 图片后台下载到配置目录 `images/` 缓存；
+- 输入、IME、回车 / Shift+Enter、Tab、Backspace/Delete、撤销 / 重做、复制剪切走内核 `Message`；富文本剪贴板复制同时写 `text/html`，粘贴把网页 / Word 的 HTML 转回 Markdown（`app::clipboard`）；菜单支持 F10 / 方向键 / Enter 导航，弹窗与确认框有 Tab 焦点陷阱；通过 AccessKit 暴露自绘界面语义树与动作；数学公式用纯 Rust 引擎 RaTeX 排版并栅格化为透明 PNG（行内按占位字符精确排版、块级居中、非法公式回退源码），未聚焦显示渲染结果，聚焦进入公式则切换为 Typora 式源码编辑以便精确修改分式 / 上下标；脚注引用显示 `[n]`，远程 http(s) 图片后台下载到配置目录 `images/` 缓存；
 - 块类型感知回车（列表续号 / 引用延续 / 表格加行 / 空项退出）、整对摘标记与容器收起、段末 Delete 接段、行级缩进与列表层级、表格内 Tab 跨格、行内格式、插入图片 / 链接 / 块级元素、表格增删行列与排序；跨块选区删除 / 替换按块清理被触碰或删空的配对标记，不留下孤立语法；表格删行后光标回到正确数据行；补行内图片混排、表格边缘、跨块选区、源码 / WYSIWYG 切换回归用例；
 - 源码视图独立光标与行级缩进，写回走 `Edit` / `ReplaceSource`，与所见即所得共用撤销栈；
 - 滚动 / 选区 / 悬停只重画场景，不重建排版：排版按 `LayoutKey` 缓存，`ensure_layout` 只在文档、模式、主题、字体、宽度变化时重建；文档 Buffer 用 `Arc` 共享，界面文案字形进 `UiTextCache`，大幅降低滚动开销；

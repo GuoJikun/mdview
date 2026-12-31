@@ -39,6 +39,8 @@ pub struct Config<'a> {
     pub font_kind: FontKind,
     pub base_dir: Option<&'a Path>,
     pub image_cache_dir: Option<&'a Path>,
+    /// 所见即所得模式下正被光标编辑的公式源码区间：命中时显示可编辑源码而非图片
+    pub active_math: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
