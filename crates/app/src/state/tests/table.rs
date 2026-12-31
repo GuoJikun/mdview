@@ -378,6 +378,52 @@ fn table_delete_row_removes_a_body_row() {
 }
 
 #[test]
+fn table_delete_first_row_leaves_caret_in_remaining_data_row() {
+    let src = "| a | b |\n| --- | --- |\n| c | d |\n| e | f |\n";
+    let mut files = InMemoryFileStore::default();
+    let mut app = open(&mut files, src);
+    click(&mut app, &files, src.find('c').unwrap());
+    app.update(Message::TableDeleteRow, &files);
+    assert_eq!(app.document.text(), "| a | b |\n| --- | --- |\n| e | f |\n");
+    type_text(&mut app, &files, "X");
+    assert_eq!(
+        app.document.text(),
+        "| a | b |\n| --- | --- |\n| Xe | f |\n",
+        "删除首行数据行后光标应落在新的首行单元格内，而不是分隔行"
+    );
+}
+
+#[test]
+fn table_delete_only_row_keeps_caret_out_of_delimiter_row() {
+    let src = "| a | b |\n| --- | --- |\n| c | d |\n";
+    let mut files = InMemoryFileStore::default();
+    let mut app = open(&mut files, src);
+    click(&mut app, &files, src.find('c').unwrap());
+    app.update(Message::TableDeleteRow, &files);
+    assert_eq!(app.document.text(), "| a | b |\n| --- | --- |\n");
+    type_text(&mut app, &files, "X");
+    assert_eq!(
+        app.document.text(),
+        "| Xa | b |\n| --- | --- |\n",
+        "删掉唯一数据行后光标应回到表头，不能落进分隔行"
+    );
+}
+
+#[test]
+fn table_enter_at_end_without_trailing_newline_adds_row() {
+    let src = "| a | b |\n| --- | --- |\n| c | d |";
+    let mut files = InMemoryFileStore::default();
+    let mut app = open(&mut files, src);
+    click(&mut app, &files, src.len());
+    app.update(Message::Newline, &files);
+    let now = app.document.text();
+    assert_eq!(now, "| a | b |\n| --- | --- |\n| c | d |\n|  |  |");
+    let grid = app.parsed.blocks[0].table.as_ref().expect("仍应是表格");
+    assert_eq!(grid.rows.len(), 3);
+    assert!(grid.rows.iter().all(|r| r.cells.len() == 2));
+}
+
+#[test]
 fn table_delete_row_keeps_header_and_delimiter() {
     let mut files = InMemoryFileStore::default();
     let mut app = table_app(&mut files);

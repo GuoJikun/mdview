@@ -223,7 +223,11 @@ impl AppState {
             return Vec::new();
         }
         lines.remove(line);
-        let target = (line - 1).min(lines.len() - 1);
+        let target = if lines.len() > 2 {
+            (line - 1).max(2).min(lines.len() - 1)
+        } else {
+            0
+        };
         self.replace_table(id, &lines, target, 0)
     }
 

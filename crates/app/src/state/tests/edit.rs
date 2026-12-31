@@ -265,6 +265,39 @@ fn backspace_on_image_removes_the_whole_syntax() {
 }
 
 #[test]
+fn inline_image_mixed_with_text_is_atomic_when_deleted() {
+    let src = "前![图](a.png)后";
+    let img_end = 3 + "![图](a.png)".len();
+
+    // 光标停在图片之后退格：整段图片源码一次删掉，前后文字保留
+    let mut files = InMemoryFileStore::default();
+    let mut app = open(&mut files, src);
+    click(&mut app, &files, img_end);
+    app.update(Message::Backspace, &files);
+    assert_eq!(app.document.text(), "前后");
+
+    // 光标停在图片之前 Delete：同样整段删掉
+    let mut files = InMemoryFileStore::default();
+    let mut app = open(&mut files, src);
+    click(&mut app, &files, 3);
+    app.update(Message::DeleteForward, &files);
+    assert_eq!(app.document.text(), "前后");
+
+    // 选区覆盖行内图片：整体删除，不留下 `![` / `)` 残片
+    let mut files = InMemoryFileStore::default();
+    let mut app = open(&mut files, src);
+    app.update(
+        Message::Select {
+            anchor: 3,
+            head: img_end,
+        },
+        &files,
+    );
+    app.update(Message::Backspace, &files);
+    assert_eq!(app.document.text(), "前后");
+}
+
+#[test]
 fn backspace_on_plain_text_is_unchanged() {
     let mut files = InMemoryFileStore::default();
     let mut app = open(&mut files, "普通文字");

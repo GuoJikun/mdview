@@ -7,7 +7,7 @@ impl AppState {
             return Vec::new();
         }
         match self.selection_chars() {
-            Some(sel) => self.apply(sel, text),
+            Some(sel) => self.apply_selection_edit(sel, text),
             None => {
                 let at = self.caret_char_offset();
                 self.apply(at..at, text)
@@ -58,7 +58,7 @@ impl AppState {
             return Vec::new();
         }
         if let Some(sel) = self.selection_chars() {
-            return self.apply(sel, "\\\n");
+            return self.apply_selection_edit(sel, "\\\n");
         }
         let at = self.caret_char_offset();
         self.apply(at..at, "\\\n")
@@ -88,7 +88,7 @@ impl AppState {
                 return self.apply(sel, "");
             }
             // 有选区时回车等价于「删掉选区 + 分段」，一次事务完成，只需撤销一次
-            return self.apply(sel, "\n\n");
+            return self.apply_selection_edit(sel, "\n\n");
         }
         match kind {
             BlockKind::CodeBlock { .. } | BlockKind::Html => {

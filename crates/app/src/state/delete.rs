@@ -80,7 +80,7 @@ impl AppState {
             if self.table_locked_selection(&sel) {
                 return Vec::new();
             }
-            return self.apply(self.expand_deletion(sel), "");
+            return self.apply_selection_edit(sel, "");
         }
         let Some(byte) = self.caret_byte() else {
             return Vec::new();
@@ -113,7 +113,7 @@ impl AppState {
             if self.table_locked_selection(&sel) {
                 return Vec::new();
             }
-            return self.apply(self.expand_deletion(sel), "");
+            return self.apply_selection_edit(sel, "");
         }
         let Some(byte) = self.caret_byte() else {
             return Vec::new();
@@ -181,6 +181,181 @@ impl AppState {
         BlockEndDelete::Merge(
             self.document.byte_to_char(byte)..self.document.byte_to_char(next.byte.start),
         )
+    }
+
+    /// 选区编辑：删除或替换跨块选区时，一并清掉被选区碰到 / 被删空的配对标记，
+    /// 保留选区两侧未被选中的内容，避免留下孤立的 `**`、`` ` `` 或 `](url)`。
+    ///
+    /// 与单字符 `expand_deletion` 不同，这里允许选区跨越多个块：分别处理每个相交块
+    /// 的折叠标记和配对标记，再把多个要删区间合并成一次事务（撤销仍是一步）。
+    pub(super) fn apply_selection_edit(&mut self, sel: Range<usize>, insert: &str) -> Vec<Effect> {
+        if sel.is_empty() {
+            return if insert.is_empty() {
+                Vec::new()
+            } else {
+                self.apply(sel, insert)
+            };
+        }
+        if self.table_locked_selection(&sel) {
+            return Vec::new();
+        }
+        let len = self.document.len_chars();
+        if sel.start == 0 && sel.end == len {
+            return self.apply(sel, insert);
+        }
+        let src = self.document.text();
+        let mut start = self.document.char_to_byte(sel.start);
+        let mut end = self.document.char_to_byte(sel.end);
+
+        // 选区端点可能恰好落在隐藏闭合/起始标记之后（停靠点视觉上贴着文字），
+        // 这种边界标记没有选中任何可见文字，不应跟着选区一起删掉。
+        loop {
+            let mut trimmed = false;
+            for block in &self.parsed.blocks {
+                if matches!(block.kind, BlockKind::Table) {
+                    continue;
+                }
+                for hidden in &block.hidden {
+                    if hidden.end == end && hidden.start >= start {
+                        let is_pair = block
+                            .markers
+                            .iter()
+                            .any(|p| p.open == *hidden || p.close == *hidden);
+                        let is_prefix =
+                            hidden.start == block.byte.start && hidden.end <= block.byte.end;
+                        if is_pair || is_prefix {
+                            end = hidden.start;
+                            trimmed = true;
+                            break;
+                        }
+                    }
+                }
+                if trimmed {
+                    break;
+                }
+            }
+            if !trimmed {
+                break;
+            }
+        }
+        loop {
+            let mut trimmed = false;
+            for block in &self.parsed.blocks {
+                if matches!(block.kind, BlockKind::Table) {
+                    continue;
+                }
+                for hidden in &block.hidden {
+                    if hidden.start == start && hidden.end <= end {
+                        let is_pair = block
+                            .markers
+                            .iter()
+                            .any(|p| p.open == *hidden || p.close == *hidden);
+                        if is_pair {
+                            start = hidden.end;
+                            trimmed = true;
+                            break;
+                        }
+                    }
+                }
+                if trimmed {
+                    break;
+                }
+            }
+            if !trimmed {
+                break;
+            }
+        }
+        if start >= end {
+            return if insert.is_empty() {
+                Vec::new()
+            } else {
+                let at = self.document.byte_to_char(start);
+                self.apply(at..at, insert)
+            };
+        }
+
+        let mut removals: Vec<Range<usize>> = vec![start..end];
+        for block in &self.parsed.blocks {
+            if !(block.byte.start < end && start < block.byte.end) {
+                continue;
+            }
+            if matches!(block.kind, BlockKind::Table) {
+                continue;
+            }
+            for hidden in &block.hidden {
+                if hidden.start < end && start < hidden.end {
+                    removals.push(hidden.clone());
+                }
+            }
+            for pair in &block.markers {
+                let content = pair.open.end..pair.close.start;
+                let touched_marker = pair.open.start < end && start < pair.open.end
+                    || pair.close.start < end && start < pair.close.end;
+                let content_gone =
+                    insert.is_empty() && start <= content.start && content.end <= end;
+                if touched_marker || content_gone {
+                    removals.push(pair.open.clone());
+                    removals.push(pair.close.clone());
+                }
+            }
+            for span in &block.spans {
+                if span.is_control() && span.byte.start < end && start < span.byte.end {
+                    removals.push(span.byte.clone());
+                }
+            }
+        }
+        removals.retain(|r| r.start < r.end);
+        removals.sort_by_key(|r| (r.start, r.end));
+        let mut merged: Vec<Range<usize>> = Vec::new();
+        for range in removals {
+            if let Some(last) = merged.last_mut()
+                && range.start <= last.end
+            {
+                last.end = last.end.max(range.end);
+                continue;
+            }
+            merged.push(range);
+        }
+        let Some(first) = merged.first() else {
+            return self.apply(sel, insert);
+        };
+        let outer_start = first.start;
+        let outer_end = merged.last().map(|r| r.end).unwrap_or(end);
+        let mut preserved = String::new();
+        let mut insert_at = None;
+        let mut cursor = outer_start;
+        for range in &merged {
+            if cursor < range.start {
+                if insert_at.is_none() {
+                    if start <= cursor {
+                        insert_at = Some(preserved.len());
+                    } else if start < range.start {
+                        insert_at = Some(preserved.len() + (start - cursor));
+                    }
+                }
+                preserved.push_str(&src[cursor..range.start]);
+            }
+            cursor = cursor.max(range.end);
+        }
+        if cursor < outer_end {
+            if insert_at.is_none() {
+                if start <= cursor {
+                    insert_at = Some(preserved.len());
+                } else if start < outer_end {
+                    insert_at = Some(preserved.len() + (start - cursor));
+                }
+            }
+            preserved.push_str(&src[cursor..outer_end]);
+        }
+        let at = insert_at.unwrap_or(preserved.len());
+        let mut replacement = String::with_capacity(preserved.len() + insert.len());
+        replacement.push_str(&preserved[..at]);
+        replacement.push_str(insert);
+        replacement.push_str(&preserved[at..]);
+        let outer_start_char = self.document.byte_to_char(outer_start);
+        let outer_end_char = self.document.byte_to_char(outer_end);
+        let caret = outer_start_char + preserved[..at].chars().count() + insert.chars().count();
+        self.apply_with_caret(outer_start_char..outer_end_char, &replacement, Some(caret))
     }
 
     /// 把删除区间扩到「整块语法单元」的边界。

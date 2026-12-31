@@ -263,4 +263,68 @@ mod tests {
         let end = scrollbar_geom(&st).unwrap();
         assert!((end.thumb.y + end.thumb.h - (end.track.y + end.track.h)).abs() < 0.01);
     }
+
+    #[test]
+    fn source_mode_switch_preserves_chinese_selection_and_edits() {
+        let mut gpu = crate::render::create_headless_gpu();
+        let mut st = State::new();
+        st.window_size = (900.0, 600.0);
+        st.scale = 1.0;
+        st.docs[0] = Doc::from_text(1, None, "前 **粗体** 后".into(), TextEncoding::Utf8);
+        st.ensure_layout(&mut gpu.font_system);
+        st.docs[0].select_bytes(6, 12);
+        st.docs[0].clamp();
+        assert_eq!(st.docs[0].selection(), 6..12);
+
+        st.set_mode(Mode::Source);
+        assert!(st.docs[0].source_active);
+        assert_eq!(st.docs[0].selection(), 6..12);
+        st.ensure_layout(&mut gpu.font_system);
+        assert_eq!(st.layout.as_ref().unwrap().blocks.len(), 1);
+
+        st.docs[0].insert_text("X");
+        st.ensure_layout(&mut gpu.font_system);
+        assert_eq!(st.docs[0].text, "前 **X** 后");
+        assert!(st.docs[0].source_active);
+
+        st.set_mode(Mode::Wysiwyg);
+        assert!(!st.docs[0].source_active);
+        assert_eq!(st.docs[0].selection(), 7..7);
+        st.ensure_layout(&mut gpu.font_system);
+        let lay = st.layout.as_ref().unwrap();
+        assert!(!lay.blocks.is_empty());
+
+        // 源码视图里的编辑与所见即所得共用同一条撤销栈
+        st.docs[0].undo();
+        st.ensure_layout(&mut gpu.font_system);
+        assert_eq!(st.docs[0].text, "前 **粗体** 后");
+    }
+
+    #[test]
+    fn inline_image_mixed_with_text_keeps_alt_text_layout() {
+        let mut gpu = crate::render::create_headless_gpu();
+        let mut st = State::new();
+        st.window_size = (900.0, 600.0);
+        st.scale = 1.0;
+        st.docs[0] = Doc::from_text(
+            1,
+            None,
+            "前 ![图](missing.png) 后".into(),
+            TextEncoding::Utf8,
+        );
+        st.ensure_layout(&mut gpu.font_system);
+        let lay = st.layout.as_ref().unwrap();
+        assert!(lay.images.is_empty(), "行内混排图片不应走整块图片渲染");
+        assert_eq!(lay.blocks.len(), 1);
+        let mut shown = String::new();
+        for t in &lay.texts {
+            if let Some(buf) = lay.buffers.get(t.buf) {
+                for run in buf.layout_runs() {
+                    shown.push_str(run.text);
+                }
+            }
+        }
+        assert!(shown.contains('前') && shown.contains('图') && shown.contains('后'));
+        assert!(!shown.contains("![") && !shown.contains("missing.png"));
+    }
 }

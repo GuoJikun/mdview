@@ -106,12 +106,14 @@ impl AppState {
             return Vec::new();
         };
         // 全选时删的就是整篇，不该再走「扩到语法边界」那套
-        let span = if whole {
-            0..self.document.len_chars()
+        let mut effects = if whole {
+            self.apply(0..self.document.len_chars(), "")
         } else {
-            self.expand_deletion(range)
+            self.apply_selection_edit(range, "")
         };
-        let mut effects = self.apply(span, "");
+        if effects.is_empty() {
+            return Vec::new();
+        }
         effects.push(Effect::Clipboard { text });
         effects
     }

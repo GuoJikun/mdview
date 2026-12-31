@@ -265,6 +265,79 @@ fn selection_touching_half_a_marker_expands_to_the_whole_pair() {
 
 /// 输入第二个 `*` 时自动补闭合的 `**`，光标落在中间。
 #[test]
+fn cross_block_selection_removes_touched_markers_without_dangling() {
+    let mut files = InMemoryFileStore::default();
+    let src = "**粗体**\n\n段落";
+    let mut app = open(&mut files, src);
+    let para = src.find("段落").unwrap();
+    app.update(
+        Message::Select {
+            anchor: 2,
+            head: para + 3,
+        },
+        &files,
+    );
+    app.update(Message::Backspace, &files);
+    assert_eq!(app.document.text(), "落", "跨块删除不应留下孤立的 `**`");
+}
+
+#[test]
+fn cross_block_selection_preserves_inline_markers_at_block_boundary() {
+    let mut files = InMemoryFileStore::default();
+    let src = "前**粗体**后";
+    let mut app = open(&mut files, src);
+    // 选区终点停在粗体内容开头：源区间包含隐藏的起始 `**`，但它不属于可见选区
+    app.update(Message::Select { anchor: 0, head: 6 }, &files);
+    app.update(Message::Backspace, &files);
+    assert_eq!(app.document.text(), "**粗体**后");
+
+    let mut files = InMemoryFileStore::default();
+    let mut app = open(&mut files, src);
+    app.update(Message::Select { anchor: 0, head: 6 }, &files);
+    type_text(&mut app, &files, "X");
+    assert_eq!(app.document.text(), "X**粗体**后");
+}
+
+#[test]
+fn cross_block_cut_and_typing_keep_source_valid() {
+    let mut files = InMemoryFileStore::default();
+    let src = "甲\n\n**粗体**\n\n乙";
+    let mut app = open(&mut files, src);
+    let start = src.find("粗体").unwrap();
+    let end = src.len();
+    app.update(
+        Message::Select {
+            anchor: start,
+            head: end,
+        },
+        &files,
+    );
+    let effects = app.update(Message::Cut, &files);
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::Clipboard { .. }))
+    );
+    assert_eq!(app.document.text(), "甲\n\n");
+    assert!(!app.document.text().contains("**"));
+
+    let mut files = InMemoryFileStore::default();
+    let src = "前**粗体**\n\n后";
+    let mut app = open(&mut files, src);
+    let start = 3;
+    let end = src.find("后").unwrap() + 3;
+    app.update(
+        Message::Select {
+            anchor: start,
+            head: end,
+        },
+        &files,
+    );
+    type_text(&mut app, &files, "X");
+    assert_eq!(app.document.text(), "前X");
+}
+
+#[test]
 fn typing_replaces_selection() {
     let mut files = InMemoryFileStore::default();
     let mut app = open(&mut files, "甲乙丙");
