@@ -11,10 +11,21 @@ use winit::window::WindowId;
 /// 事件循环的自定义事件：Toast 定时器、新建窗口请求都经代理投递回主循环。
 #[derive(Debug)]
 pub(crate) enum AppEvent {
-    ToastExpired { window: WindowId, token: u64 },
-    NewWindow { initial_file: Option<PathBuf> },
-    RemoteImage { window: WindowId, url: String },
-    ImageReady { window: WindowId },
+    ToastExpired {
+        window: WindowId,
+        token: u64,
+    },
+    NewWindow {
+        initial_file: Option<PathBuf>,
+    },
+    RemoteImage {
+        window: WindowId,
+        url: String,
+        ok: bool,
+    },
+    ImageReady {
+        window: WindowId,
+    },
     AccessKit(accesskit_winit::Event),
 }
 

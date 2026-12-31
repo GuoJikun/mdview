@@ -95,6 +95,8 @@ pub(crate) struct State {
     pub(crate) ws_context: Option<WsContextMenu>,
     ws_rows_cache: RefCell<Option<Vec<workspace::Row>>>,
     remote_pending: HashSet<String>,
+    /// 本次会话下载失败过的远程图片 URL，避免失败后反复重试导致滚动时持续重排。
+    remote_failed: HashSet<String>,
     pub(crate) hover_tip: Option<(String, Rect)>,
     pub(crate) recent: Vec<PathBuf>,
     pub(crate) toast: String,
@@ -170,6 +172,7 @@ impl State {
             ws_context: None,
             ws_rows_cache: RefCell::new(None),
             remote_pending: HashSet::new(),
+            remote_failed: HashSet::new(),
             hover_tip: None,
             recent: Vec::new(),
             toast: String::new(),
@@ -359,7 +362,10 @@ impl State {
         }
         for url in urls {
             let path = crate::images::remote_cache_path(&cache_dir, &url);
-            if path.is_file() || !self.remote_pending.insert(url.clone()) {
+            if path.is_file()
+                || self.remote_failed.contains(&url)
+                || !self.remote_pending.insert(url.clone())
+            {
                 continue;
             }
             let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
@@ -381,15 +387,20 @@ impl State {
                 if !ok {
                     let _ = std::fs::remove_file(&tmp);
                 }
-                let _ = proxy.send_event(AppEvent::RemoteImage { window, url });
+                let _ = proxy.send_event(AppEvent::RemoteImage { window, url, ok });
             });
         }
     }
 
-    /// 后台远程图片请求结束：清除 in-flight 标记并让下次绘制重排版。
-    pub(crate) fn remote_image_finished(&mut self, url: &str) {
+    /// 后台远程图片请求结束：成功才触发布局重建；失败记入当前会话黑名单，
+    /// 不再反复发起下载，避免失效 URL 让滚动期间每帧都重排。
+    pub(crate) fn remote_image_finished(&mut self, url: &str, ok: bool) {
         self.remote_pending.remove(url);
-        self.layout_key = None;
+        if ok {
+            self.layout_key = None;
+        } else {
+            self.remote_failed.insert(url.to_owned());
+        }
     }
 
     /// Toast 提示：显示 3 秒后自动收起。

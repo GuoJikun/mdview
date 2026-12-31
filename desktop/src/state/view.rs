@@ -776,4 +776,32 @@ mod tests {
             "块级公式内应有多个独立光标位置: {xs:?}"
         );
     }
+
+    #[test]
+    fn failed_remote_image_does_not_force_relayout_loop() {
+        let mut gpu = crate::render::create_headless_gpu();
+        let mut st = State::new();
+        st.window_size = (900.0, 600.0);
+        st.scale = 1.0;
+        st.docs[0] = Doc::from_text(
+            1,
+            None,
+            "![远程](https://example.invalid/not-found.png)".into(),
+            TextEncoding::Utf8,
+        );
+        st.ensure_layout(&mut gpu.font_system);
+        assert!(st.layout_key.is_some());
+        let url = "https://example.invalid/not-found.png";
+        st.remote_image_finished(url, false);
+        assert!(st.remote_failed.contains(url), "失败 URL 应被记住");
+        assert!(
+            st.layout_key.is_some(),
+            "下载失败不应清空 layout_key 触发下一帧重排与重试"
+        );
+        st.remote_image_finished(url, true);
+        assert!(
+            st.layout_key.is_none(),
+            "下载成功应清空 layout_key 让重排读取缓存图片"
+        );
+    }
 }

@@ -250,10 +250,12 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::NewWindow { initial_file } => {
                 self.spawn_window(event_loop, initial_file, false);
             }
-            AppEvent::RemoteImage { window, url } => {
+            AppEvent::RemoteImage { window, url, ok } => {
                 if let Some(app) = self.windows.get_mut(&window) {
-                    app.state.remote_image_finished(&url);
-                    app.invalidate();
+                    app.state.remote_image_finished(&url, ok);
+                    if ok {
+                        app.invalidate();
+                    }
                 }
             }
             AppEvent::ImageReady { window } => {
