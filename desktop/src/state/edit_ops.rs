@@ -227,9 +227,7 @@ impl State {
         }
         if doc.source_active {
             let text = doc.text[range.clone()].to_string();
-            if let Ok(mut cb) = arboard::Clipboard::new() {
-                let _ = cb.set_text(text);
-            }
+            copy_markdown_to_clipboard(&text);
             if cut {
                 let pos = doc.source_edit(range, "");
                 doc.anchor = pos;
@@ -241,9 +239,7 @@ impl State {
         let effects = doc.dispatch(if cut { Message::Cut } else { Message::Copy });
         for e in effects {
             if let Effect::Clipboard { text } = e {
-                if let Ok(mut cb) = arboard::Clipboard::new() {
-                    let _ = cb.set_text(text);
-                }
+                copy_markdown_to_clipboard(&text);
             }
         }
         doc.clamp();
@@ -253,9 +249,31 @@ impl State {
             self.toast("系统剪贴板不可用");
             return;
         };
-        if let Ok(text) = cb.get_text() {
+        let plain = cb.get_text().ok();
+        let html = cb.get().html().ok();
+        if let Some(html) = html {
+            let fragment = app::clipboard::clipboard_html_fragment(&html);
+            if app::clipboard::looks_like_rich_html(&fragment, plain.as_deref().unwrap_or("")) {
+                let rich = app::clipboard::html_to_markdown(&fragment);
+                if !rich.is_empty() {
+                    self.insert_at_selection(&rich);
+                    return;
+                }
+            }
+        }
+        if let Some(text) = plain {
             let clean = text.replace("\r\n", "\n").replace('\r', "\n");
             self.insert_at_selection(&clean);
         }
+    }
+}
+
+fn copy_markdown_to_clipboard(text: &str) {
+    let Ok(mut cb) = arboard::Clipboard::new() else {
+        return;
+    };
+    let html = app::clipboard::markdown_to_html(text);
+    if cb.set_html(html, Some(text.to_owned())).is_err() {
+        let _ = cb.set_text(text.to_owned());
     }
 }

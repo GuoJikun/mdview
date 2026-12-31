@@ -97,7 +97,6 @@ cargo run -- --selftest
 
 - 图片只对「独立成段的 `![alt](src)`」做像素渲染；段落中间、列表 / 表格单元格内的行内混排图片仍按 alt 文本显示；SVG 与远程 URL / data URL 不渲染（退回 alt 文本）；行内数学公式、脚注仍按普通文本处理（投影模型已产出 `SpanKind::Math` / `FootnoteReference` 与 `BlockKind::FootnoteDefinition`，后续只需补绘制）；
 - 工作区侧栏的目录行操作按钮以简洁文字（新 / 夹 / 改 / 显 / 删）呈现，没有 hover 提示与右键菜单；
-- 剪贴板只支持纯文本，未做富文本粘贴（HTML→Markdown）与复制写 `text/html`；
 - 查找正则基于 Rust `regex`，不支持环视断言（`(?=)` / `(?<=)`）；
 - 尚未支持皮肤（HyperOS 4.0 / macOS · Mica 两套风格，当前只有明暗主题）、应用内更新检查、i18n 文案表、打包配置；原生半透明底材 Windows 只挂 Mica（Windows 10 回退纯色，不挂 Acrylic），Linux 回退纯色；多窗口只持久化主窗口的位置 / 尺寸 / 最大化状态，重启不会恢复全部窗口，崩溃副本只在首个窗口提示恢复；
 - 尚未接无障碍树（AccessKit）、菜单键盘方向键导航、弹窗 Tab 焦点陷阱；
