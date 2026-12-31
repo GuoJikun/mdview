@@ -7,17 +7,11 @@ mod shortcuts;
 
 pub(crate) use confirm::paint_confirm;
 
-/// 弹窗卡片：复用公共 `Div` 组件的圆角面板 + 边框 + 轻量投影。
-/// 投影只往下/两侧露出几像素，表示悬浮层级即可，不做大范围弥散阴影。
+/// 弹窗卡片：复用公共 `Div` 组件的圆角面板 + 边框 + 柔化投影。
+/// 投影向四周均匀扩散并逐层渐淡，只用来表示悬浮层级。
 pub(super) fn paint_card(p: &mut Painter<'_>, card: Rect) {
-    let div = Div::new(10.0, p.pal.tile_border, p.pal.control).shadow(
-        0.0,
-        3.0,
-        4.0,
-        0.0,
-        12.0,
-        hexa(0x000000, 0.16),
-    );
+    let div =
+        Div::new(10.0, p.pal.tile_border, p.pal.control).soft_shadow(12.0, hexa(0x000000, 0.18));
     paint_div(p, LAYER_MODAL, card, &div);
 }
 

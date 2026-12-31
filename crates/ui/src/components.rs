@@ -10,7 +10,7 @@ use crate::{Canvas, Rect, Rgba, hexa, theme::Palette, white};
 
 // ---- 面板 ------------------------------------------------------------------
 
-/// 浮层 / 弹窗的近似投影：偏移后的圆角矩形。
+/// 浮层 / 弹窗的近似投影：偏移后的圆角矩形，或 `blur > 0` 时四周均匀扩散的柔化投影。
 #[derive(Clone, Copy)]
 pub struct Shadow {
     pub dx: f32,
@@ -19,6 +19,8 @@ pub struct Shadow {
     pub grow_y: f32,
     pub radius: f32,
     pub color: Rgba,
+    /// 柔化扩散半径：大于 0 时忽略 dx/dy/grow，在容器四周画多层半透明圆角矩形形成渐变阴影。
+    pub blur: f32,
 }
 
 /// 带圆角、可选描边与投影的容器面板。
@@ -63,6 +65,21 @@ impl Div {
             grow_y,
             radius,
             color,
+            blur: 0.0,
+        });
+        self
+    }
+
+    /// 四周均匀扩散的柔化投影：多层半透明圆角矩形叠加出由内向外渐淡的阴影。
+    pub fn soft_shadow(mut self, blur: f32, color: Rgba) -> Self {
+        self.shadow = Some(Shadow {
+            dx: 0.0,
+            dy: 0.0,
+            grow_x: 0.0,
+            grow_y: 0.0,
+            radius: self.radius,
+            color,
+            blur,
         });
         self
     }
@@ -70,15 +87,35 @@ impl Div {
 
 pub fn paint_div<P: Canvas + ?Sized>(p: &mut P, layer: usize, r: Rect, div: &Div) {
     if let Some(shadow) = div.shadow {
-        p.rrect(
-            layer,
-            r.x + shadow.dx,
-            r.y + shadow.dy,
-            r.w + shadow.grow_x,
-            r.h + shadow.grow_y,
-            shadow.radius,
-            shadow.color,
-        );
+        if shadow.blur > 0.0 {
+            // 由外到内叠多层低透明度圆角矩形：最外层几乎透明，越靠内叠加越多，
+            // 形成四面发散、非纯色的柔和阴影；卡片本体随后覆盖中心区域。
+            let spread = shadow.blur;
+            let steps = (spread * 2.0).ceil().clamp(8.0, 24.0) as usize;
+            let layer_color = shadow.color.with_a(shadow.color.a / steps as f32);
+            for i in 0..steps {
+                let expand = spread * (steps - i) as f32 / steps as f32;
+                p.rrect(
+                    layer,
+                    r.x - expand,
+                    r.y - expand,
+                    r.w + expand * 2.0,
+                    r.h + expand * 2.0,
+                    div.radius + expand,
+                    layer_color,
+                );
+            }
+        } else {
+            p.rrect(
+                layer,
+                r.x + shadow.dx,
+                r.y + shadow.dy,
+                r.w + shadow.grow_x,
+                r.h + shadow.grow_y,
+                shadow.radius,
+                shadow.color,
+            );
+        }
     }
     if div.border_width > 0.0 {
         p.border_rect(
