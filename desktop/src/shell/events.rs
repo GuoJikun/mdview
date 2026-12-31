@@ -1,6 +1,65 @@
 use super::*;
 
 impl WindowApp {
+    fn workspace_hover_tip(&self) -> Option<(String, Rect)> {
+        if self.state.ws_root.is_none()
+            || self.state.dialog.is_some()
+            || self.state.confirm.is_some()
+            || self.state.menu_open.is_some()
+        {
+            return None;
+        }
+        let p = self.cursor;
+        let hits = &self.state.hits;
+        for (action, r) in &hits.ws_head_buttons {
+            if r.hit(p) {
+                let label = match action.as_str() {
+                    "new-file" => "新建文件",
+                    "new-folder" => "新建文件夹",
+                    "refresh" => "刷新目录",
+                    "reveal-root" => "在资源管理器中显示",
+                    "close" => "关闭工作区",
+                    _ => "",
+                };
+                if !label.is_empty() {
+                    return Some((label.to_owned(), *r));
+                }
+            }
+        }
+        if hits.ws_search_case.hit(p) {
+            return Some(("区分大小写".to_owned(), hits.ws_search_case));
+        }
+        if hits.ws_search_filter.hit(p) {
+            return Some(("按文件名过滤目录树".to_owned(), hits.ws_search_filter));
+        }
+        for (action, path, _, r) in &hits.ws_row_actions {
+            if r.hit(p) {
+                let base = match action.as_str() {
+                    "new-file" => "在此新建文件",
+                    "new-folder" => "在此新建文件夹",
+                    "rename" => "重命名",
+                    "reveal" => "在资源管理器中显示",
+                    "delete" => "删除",
+                    _ => "",
+                };
+                if base.is_empty() {
+                    continue;
+                }
+                let name = Path::new(path)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let label = if name.is_empty() {
+                    base.to_owned()
+                } else {
+                    format!("{base}「{name}」")
+                };
+                return Some((label, *r));
+            }
+        }
+        None
+    }
+
     fn title_button_at(&self, p: (f32, f32)) -> Option<TitleButton> {
         if self.state.dialog.is_some() || self.state.confirm.is_some() {
             return None;
@@ -204,12 +263,15 @@ impl WindowApp {
                         "close" => {
                             self.state.ws_root = None;
                             self.state.ws_inline = None;
+                            self.state.ws_context = None;
                             self.state.ws_search.clear();
                             self.state.ws_search_hits.clear();
                             self.state.ws_search_truncated = false;
                             self.state.ws_search_pending = None;
+                            self.state.ws_filter_tree = false;
                             self.state.ws_scroll = 0;
                             self.state.focus_field = FocusField::Doc;
+                            self.state.invalidate_ws_rows();
                         }
                         _ => {}
                     }
@@ -225,6 +287,16 @@ impl WindowApp {
             }
             if hits.ws_search_case.hit(p) {
                 self.state.ws_search_case = !self.state.ws_search_case;
+                self.state.ws_scroll = 0;
+                if !self.state.ws_search.trim().is_empty() {
+                    self.state.ws_search_pending = Some(Instant::now() - Duration::from_secs(1));
+                }
+                self.invalidate();
+                return;
+            }
+            if hits.ws_search_filter.hit(p) {
+                self.state.ws_filter_tree = !self.state.ws_filter_tree;
+                self.state.ws_scroll = 0;
                 if !self.state.ws_search.trim().is_empty() {
                     self.state.ws_search_pending = Some(Instant::now() - Duration::from_secs(1));
                 }
@@ -239,60 +311,7 @@ impl WindowApp {
             }
             for (action, path, is_dir, r) in &hits.ws_row_actions {
                 if r.hit(p) {
-                    self.state.focus_field = FocusField::Doc;
-                    match action.as_str() {
-                        "new-file" | "new-folder" => {
-                            let expanded = self
-                                .state
-                                .ws_rows()
-                                .iter()
-                                .find(|row| workspace::same_path(&row.path, path))
-                                .map(|row| row.expanded)
-                                .unwrap_or(false);
-                            if !expanded {
-                                self.state.toggle_ws_node(path);
-                            }
-                            let kind = if action == "new-file" {
-                                WsInlineKind::NewFile
-                            } else {
-                                WsInlineKind::NewFolder
-                            };
-                            self.state.start_ws_inline(
-                                kind,
-                                path.clone(),
-                                None,
-                                true,
-                                String::new(),
-                            );
-                        }
-                        "rename" => {
-                            let name = Path::new(path)
-                                .file_name()
-                                .map(|n| n.to_string_lossy().into_owned())
-                                .unwrap_or_default();
-                            self.state.start_ws_inline(
-                                WsInlineKind::Rename,
-                                path.clone(),
-                                Some(path.clone()),
-                                *is_dir,
-                                name,
-                            );
-                        }
-                        "reveal" => {
-                            if !reveal_path(Path::new(path)) {
-                                self.state.toast("无法在文件管理器中显示");
-                            }
-                        }
-                        "delete" => {
-                            let name = Path::new(path)
-                                .file_name()
-                                .map(|n| n.to_string_lossy().into_owned())
-                                .unwrap_or_else(|| path.clone());
-                            self.state.request_delete_ws(path.clone(), name, *is_dir);
-                        }
-                        _ => {}
-                    }
-                    self.invalidate();
+                    self.run_ws_row_action(action, path, *is_dir);
                     return;
                 }
             }
@@ -584,6 +603,18 @@ impl WindowApp {
                     self.state.hover_title = hover;
                     self.invalidate();
                 }
+                let tip = self.workspace_hover_tip();
+                let tip_changed = self
+                    .state
+                    .hover_tip
+                    .as_ref()
+                    .map(|(text, rect)| Some((text.clone(), *rect)))
+                    .unwrap_or(None)
+                    != tip;
+                if tip_changed {
+                    self.state.hover_tip = tip;
+                    self.invalidate();
+                }
                 let hover_scroll = self.state.scrollbar_drag.is_some()
                     || scrollbar_geom(&self.state).is_some_and(|sb| sb.track.hit(self.cursor));
                 if hover_scroll != self.state.scrollbar_hover {
@@ -614,12 +645,49 @@ impl WindowApp {
                 self.update_cursor_icon(&window);
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                if button == MouseButton::Right {
+                    if state == ElementState::Pressed {
+                        let p = self.cursor;
+                        self.state.hover_tip = None;
+                        self.state.ws_context = if self.state.ws_root.is_some() {
+                            self.state.hits.ws_rows.iter().find(|(_, r)| r.hit(p)).map(
+                                |(row, _)| crate::model::WsContextMenu {
+                                    x: p.0,
+                                    y: p.1,
+                                    path: row.path.clone(),
+                                    dir: row.dir,
+                                },
+                            )
+                        } else {
+                            None
+                        };
+                        self.invalidate();
+                    }
+                    return;
+                }
                 if button != MouseButton::Left {
                     return;
                 }
                 match state {
                     ElementState::Pressed => {
                         let p = self.cursor;
+                        self.state.hover_tip = None;
+                        if let Some(ctx) = self.state.ws_context.clone() {
+                            let action = self
+                                .state
+                                .hits
+                                .ws_context_rows
+                                .iter()
+                                .find(|(_, r)| r.hit(p))
+                                .map(|(a, _)| a.clone());
+                            self.state.ws_context = None;
+                            if let Some(action) = action {
+                                self.run_ws_row_action(&action, &ctx.path, ctx.dir);
+                            } else {
+                                self.invalidate();
+                            }
+                            return;
+                        }
                         // 空白标题栏区域开始拖动窗口：内容没有变化，不触发重新排版 / 重传 GPU 缓冲
                         let on_title_drag_area = p.1 < TITLE_H
                             && self.state.dialog.is_none()
@@ -664,6 +732,9 @@ impl WindowApp {
                 if self.state.hover_title.take().is_some() {
                     changed = true;
                 }
+                if self.state.hover_tip.take().is_some() {
+                    changed = true;
+                }
                 if changed {
                     self.invalidate();
                 }
@@ -678,6 +749,9 @@ impl WindowApp {
                     changed = true;
                 }
                 if self.state.hover_title.take().is_some() {
+                    changed = true;
+                }
+                if self.state.hover_tip.take().is_some() {
                     changed = true;
                 }
                 if changed {

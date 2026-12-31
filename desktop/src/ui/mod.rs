@@ -73,6 +73,8 @@ pub(crate) struct UiHits {
     pub(crate) ws_head_buttons: Vec<(String, Rect)>,
     pub(crate) ws_search: Rect,
     pub(crate) ws_search_case: Rect,
+    pub(crate) ws_search_filter: Rect,
+    pub(crate) ws_context_rows: Vec<(String, Rect)>,
     pub(crate) ws_rows: Vec<(workspace::Row, Rect)>,
     pub(crate) ws_row_actions: Vec<(String, String, bool, Rect)>,
     pub(crate) ws_hits: Vec<(usize, Rect)>,

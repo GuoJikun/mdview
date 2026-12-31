@@ -8,6 +8,7 @@
 
 ### 自绘桌面端（desktop）
 
+- 增强工作区体验：文件 / 目录行操作按钮、标题操作、`Aa` 与新增的「名」文件名过滤开关增加悬停提示；文件树支持右键菜单（新建文件 / 文件夹、打开、重命名、在资源管理器中显示、删除，Esc / 点击空白关闭）；「名」开关把工作区全文搜索切到按当前目录树可见文件名过滤（遵循 `Aa` 大小写）；侧栏目录行结果缓存，重绘 / 悬停 / 滚轮计数不再反复克隆整棵树
 - 抽离通用界面 crate `ui`：把页面元素按 HTML 同名同义命名并移入独立 crate `crates/ui`——`Div`、`Button`、`Input`、`Checkbox`、`Select`、`Range`、`Kbd`、`Chip`，以及 `Row` / `Column` 顺序布局、`Header`（标题栏）、`Nav`（标签栏）、`Dialog`（模态框）布局和 HTML Flexbox 子集（`crates/ui/src/flex.rs`：方向、换行、主轴/交叉轴对齐、`flex-grow` / `flex-shrink` / `flex-basis`、`justify-content` / `align-items` / `align-content`、`gap`、margin/padding）；补充 `crates/ui/README.md` 使用文档；通过 `Canvas` trait 与桌面 `Painter` 解耦，桌面端各场景统一复用组件并保留原有命中区域；补布局组件回归测试
 - 增强文档滚动条：浅 / 深主题改用专用滑块色（浅色下由近白 faint 改为 30% 黑，对比明显），悬停显示轨道底并把滑块加深到 55%；支持点击轨道居中跳转与按住滑块拖动（14px 轨道命中区 + 8px 滑块，避开右侧 6px 窗口缩放边），拖动时同步大纲高亮，失焦 / 移出窗口自动结束拖动；补滚动条几何与比例滚动测试
 - 优化输入响应：排版改为按块缓存（`BlockCache`，按块源码 + 样式键复用），打字时只重建源码变化的那一块，其余块复用已排版的 `Buffer` 与字形映射再按新块位置偏移拼装；`AppState::open_without_frames` 让自绘端跳过已成历史包袱的逐块 HTML 帧生成与 `Effect::Patch` 差集，输入只保留解析、停靠点表与块排版；补「未改动块复用、改动块重建、位置与从头构建一致」回归用例

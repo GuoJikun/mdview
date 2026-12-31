@@ -66,17 +66,22 @@ pub(super) fn paint_sidebar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut
                 );
                 hits.ws_head_buttons.push((action.to_string(), r));
             }
-            // 搜索框 + Aa
-            let search_r = Rect::new(8.0, top + 31.0, g.sidebar_w - 8.0 - 28.0 - 4.0, 24.0);
+            // 搜索框 + Aa + 按文件名过滤
+            let case_r = Rect::new(g.sidebar_w - 28.0, top + 31.0, 22.0, 24.0);
+            let filter_r = Rect::new(case_r.x - 25.0, top + 31.0, 22.0, 24.0);
+            let search_r = Rect::new(8.0, top + 31.0, (filter_r.x - 4.0 - 8.0).max(40.0), 24.0);
             let search_field = Input::new(
                 &s.ws_search,
-                "搜索工作区",
+                if s.ws_filter_tree {
+                    "过滤文件名"
+                } else {
+                    "搜索工作区"
+                },
                 s.focus_field == FocusField::WorkspaceSearch,
                 &p.pal,
             );
             paint_input(p, LAYER_BASE, search_r, search_field);
             hits.ws_search = search_r;
-            let case_r = Rect::new(g.sidebar_w - 28.0, top + 31.0, 22.0, 24.0);
             p.border_rect(
                 LAYER_BASE,
                 case_r.x,
@@ -112,6 +117,41 @@ pub(super) fn paint_sidebar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut
                 None,
             );
             hits.ws_search_case = case_r;
+            p.border_rect(
+                LAYER_BASE,
+                filter_r.x,
+                filter_r.y,
+                filter_r.w,
+                filter_r.h,
+                5.0,
+                1.0,
+                if s.ws_filter_tree {
+                    p.pal.accent
+                } else {
+                    p.pal.hairline
+                },
+                if s.ws_filter_tree {
+                    p.pal.accent_soft
+                } else {
+                    p.pal.control
+                },
+            );
+            let _ = p.text_center_y(
+                LAYER_BASE,
+                "名",
+                filter_r.x + 4.0,
+                filter_r.y + 12.0,
+                11.0,
+                Weight::NORMAL,
+                if s.ws_filter_tree {
+                    p.pal.accent
+                } else {
+                    p.pal.text2
+                },
+                Family::SansSerif,
+                None,
+            );
+            hits.ws_search_filter = filter_r;
 
             let rows_y = top + 62.0;
             let mut rows_h = (files_h - 64.0).max(20.0);
@@ -137,7 +177,7 @@ pub(super) fn paint_sidebar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut
             let clip_rows = [0.0, y, OUTLINE_W, rows_h];
             let visible = ((rows_h / 26.0).floor() as usize).max(1);
             let query = s.ws_search.trim().to_string();
-            if !query.is_empty() {
+            if !query.is_empty() && !s.ws_filter_tree {
                 if s.ws_search_hits.is_empty() {
                     p.text(
                         LAYER_BASE,
@@ -210,11 +250,29 @@ pub(super) fn paint_sidebar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut
                     );
                 }
             } else {
-                let rows = s.ws_rows();
-                if rows.is_empty() {
+                let rows = s.ws_rows_cached();
+                let name_query = query.to_lowercase();
+                let filtered: Vec<&workspace::Row> = if s.ws_filter_tree && !query.is_empty() {
+                    rows.iter()
+                        .filter(|row| {
+                            if s.ws_search_case {
+                                row.name.contains(&query)
+                            } else {
+                                row.name.to_lowercase().contains(&name_query)
+                            }
+                        })
+                        .collect()
+                } else {
+                    rows.iter().collect()
+                };
+                if filtered.is_empty() {
                     p.text(
                         LAYER_BASE,
-                        "（空目录）",
+                        if s.ws_filter_tree && !query.is_empty() {
+                            "没有匹配"
+                        } else {
+                            "（空目录）"
+                        },
                         12.0,
                         y + 6.0,
                         12.0,
@@ -223,10 +281,10 @@ pub(super) fn paint_sidebar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut
                         Some(clip_rows),
                     );
                 }
-                let start = s.ws_scroll.min(rows.len().saturating_sub(visible));
+                let start = s.ws_scroll.min(filtered.len().saturating_sub(visible));
                 let mut ry = y;
                 let mut shown_count = 0usize;
-                for row in rows.iter().skip(start) {
+                for &row in filtered.iter().skip(start) {
                     if shown_count >= visible {
                         break;
                     }
@@ -312,7 +370,7 @@ pub(super) fn paint_sidebar(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut
                     ry += 26.0;
                     shown_count += 1;
                 }
-                if s.ws_truncated {
+                if s.ws_truncated && !(s.ws_filter_tree && !query.is_empty()) {
                     p.text(
                         LAYER_BASE,
                         "目录项过多，已截断",

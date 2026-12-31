@@ -160,6 +160,12 @@ impl WindowApp {
 
     pub(crate) fn handle_key(&mut self, ev: &KeyEvent) {
         let shift = self.modifiers.shift_key();
+        if self.state.ws_context.is_some() {
+            if ev.logical_key == Key::Named(NamedKey::Escape) {
+                self.state.ws_context = None;
+            }
+            return;
+        }
         if self.state.confirm.is_some() {
             let Some(confirm) = self.state.confirm.clone() else {
                 return;

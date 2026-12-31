@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -84,9 +85,13 @@ pub(crate) struct State {
     pub(crate) ws_inline: Option<WsInline>,
     pub(crate) ws_search: String,
     pub(crate) ws_search_case: bool,
+    pub(crate) ws_filter_tree: bool,
     pub(crate) ws_search_hits: Vec<workspace::SearchHit>,
     pub(crate) ws_search_truncated: bool,
     pub(crate) ws_search_pending: Option<Instant>,
+    pub(crate) ws_context: Option<WsContextMenu>,
+    ws_rows_cache: RefCell<Option<Vec<workspace::Row>>>,
+    pub(crate) hover_tip: Option<(String, Rect)>,
     pub(crate) recent: Vec<PathBuf>,
     pub(crate) toast: String,
     pub(crate) toast_until: Option<Instant>,
@@ -152,9 +157,13 @@ impl State {
             ws_inline: None,
             ws_search: String::new(),
             ws_search_case: false,
+            ws_filter_tree: false,
             ws_search_hits: Vec::new(),
             ws_search_truncated: false,
             ws_search_pending: None,
+            ws_context: None,
+            ws_rows_cache: RefCell::new(None),
+            hover_tip: None,
             recent: Vec::new(),
             toast: String::new(),
             toast_until: None,

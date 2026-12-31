@@ -22,6 +22,8 @@ impl State {
         self.ws_search_hits.clear();
         self.ws_search_truncated = false;
         self.ws_search_pending = None;
+        self.ws_context = None;
+        self.invalidate_ws_rows();
         log::info!("打开工作区：{ws_path}");
         Ok(())
     }
@@ -63,6 +65,8 @@ impl State {
         }
         self.ws_root = Some(root);
         self.ws_truncated = truncated;
+        self.ws_context = None;
+        self.invalidate_ws_rows();
         let len = self.ws_row_count();
         let visible = self.ws_visible_rows().max(1);
         self.ws_scroll = self.ws_scroll.min(len.saturating_sub(visible));
@@ -70,20 +74,56 @@ impl State {
             self.ws_search_pending = Some(Instant::now() - Duration::from_secs(1));
         }
     }
-    pub(crate) fn ws_rows(&self) -> Vec<workspace::Row> {
-        let mut out = Vec::new();
-        if let Some(root) = &self.ws_root {
-            if let Some(children) = &root.children {
-                workspace::flatten(children, 0, &mut out);
+    /// 缓存展开后的可见行，侧栏重绘 / 悬停 / 滚轮计数不再反复克隆整棵树。
+    pub(crate) fn ws_rows_cached(&self) -> std::cell::Ref<'_, Vec<workspace::Row>> {
+        if self.ws_rows_cache.borrow().is_none() {
+            let mut out = Vec::new();
+            if let Some(root) = &self.ws_root {
+                if let Some(children) = &root.children {
+                    workspace::flatten(children, 0, &mut out);
+                }
             }
+            *self.ws_rows_cache.borrow_mut() = Some(out);
         }
-        out
+        std::cell::Ref::map(self.ws_rows_cache.borrow(), |rows| {
+            rows.as_ref().expect("workspace rows cache initialized")
+        })
+    }
+    pub(crate) fn invalidate_ws_rows(&self) {
+        *self.ws_rows_cache.borrow_mut() = None;
+    }
+    pub(crate) fn ws_rows(&self) -> Vec<workspace::Row> {
+        self.ws_rows_cached().clone()
+    }
+    fn ws_name_matches(&self, name: &str, query: &str) -> bool {
+        if self.ws_search_case {
+            name.contains(query)
+        } else {
+            name.to_lowercase().contains(&query.to_lowercase())
+        }
+    }
+    pub(crate) fn ws_filtered_row_count(&self, query: &str) -> usize {
+        if query.is_empty() {
+            return self.ws_rows_cached().len();
+        }
+        self.ws_rows_cached()
+            .iter()
+            .filter(|row| self.ws_name_matches(&row.name, query))
+            .count()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn invalidate_ws_rows_for_test(&self) {
+        self.invalidate_ws_rows();
     }
     pub(crate) fn ws_row_count(&self) -> usize {
-        if !self.ws_search.trim().is_empty() {
+        let query = self.ws_search.trim();
+        if !query.is_empty() && !self.ws_filter_tree {
             self.ws_search_hits.len() + usize::from(self.ws_search_truncated)
+        } else if !query.is_empty() && self.ws_filter_tree {
+            self.ws_filtered_row_count(query)
         } else {
-            self.ws_rows().len()
+            self.ws_rows_cached().len()
         }
     }
     pub(crate) fn ws_visible_rows(&self) -> usize {
@@ -113,9 +153,10 @@ impl State {
             return;
         };
         let query = self.ws_search.trim().to_string();
-        if query.is_empty() {
+        if query.is_empty() || self.ws_filter_tree {
             self.ws_search_hits.clear();
             self.ws_search_truncated = false;
+            self.ws_scroll = 0;
             return;
         }
         match workspace::search(Path::new(&root), &query, self.ws_search_case) {
@@ -147,6 +188,7 @@ impl State {
                     }
                 }
             }
+            self.invalidate_ws_rows();
             return;
         }
         match workspace::read_dir(Path::new(path)) {
@@ -162,6 +204,7 @@ impl State {
                         }
                     }
                 }
+                self.invalidate_ws_rows();
             }
             Err(e) => self.toast(format!("读不到目录：{e}")),
         }
@@ -294,5 +337,40 @@ impl State {
             }
         }
         self.confirm = Some(ConfirmState::delete_workspace(path, name, dir));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_rows_cache_and_name_filter() {
+        let base = std::env::temp_dir().join(format!(
+            "mdview-ws-filter-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(base.join("子目录")).unwrap();
+        std::fs::write(base.join("Alpha.md"), "a").unwrap();
+        std::fs::write(base.join("beta.md"), "b").unwrap();
+        let mut state = State::new();
+        state.open_workspace_dir(base.clone()).unwrap();
+        assert_eq!(state.ws_rows_cached().len(), 3);
+        assert_eq!(state.ws_row_count(), 3);
+        state.invalidate_ws_rows_for_test();
+        assert_eq!(state.ws_rows_cached().len(), 3);
+        state.ws_filter_tree = true;
+        state.ws_search = "alpha".into();
+        state.ws_search_case = false;
+        assert_eq!(state.ws_row_count(), 1);
+        state.ws_search_case = true;
+        assert_eq!(state.ws_row_count(), 0);
+        state.ws_search = "子".into();
+        assert_eq!(state.ws_row_count(), 1);
+        let _ = std::fs::remove_dir_all(base);
     }
 }

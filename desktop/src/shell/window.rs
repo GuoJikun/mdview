@@ -596,6 +596,62 @@ impl WindowApp {
         }
     }
 
+    pub(crate) fn run_ws_row_action(&mut self, action: &str, path: &str, is_dir: bool) {
+        self.state.focus_field = FocusField::Doc;
+        match action {
+            "open" => {
+                self.state.open_path(PathBuf::from(path));
+                return;
+            }
+            "new-file" | "new-folder" => {
+                let expanded = self
+                    .state
+                    .ws_rows_cached()
+                    .iter()
+                    .find(|row| workspace::same_path(&row.path, path))
+                    .map(|row| row.expanded)
+                    .unwrap_or(false);
+                if !expanded {
+                    self.state.toggle_ws_node(path);
+                }
+                let kind = if action == "new-file" {
+                    WsInlineKind::NewFile
+                } else {
+                    WsInlineKind::NewFolder
+                };
+                self.state
+                    .start_ws_inline(kind, path.to_owned(), None, true, String::new());
+            }
+            "rename" => {
+                let name = Path::new(path)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                self.state.start_ws_inline(
+                    WsInlineKind::Rename,
+                    path.to_owned(),
+                    Some(path.to_owned()),
+                    is_dir,
+                    name,
+                );
+            }
+            "reveal" => {
+                if !reveal_path(Path::new(path)) {
+                    self.state.toast("无法在文件管理器中显示");
+                }
+            }
+            "delete" => {
+                let name = Path::new(path)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.to_owned());
+                self.state.request_delete_ws(path.to_owned(), name, is_dir);
+            }
+            _ => {}
+        }
+        self.invalidate();
+    }
+
     pub(crate) fn dialog_button(&mut self, name: &str) {
         match name {
             "font" => {

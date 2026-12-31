@@ -163,6 +163,15 @@ pub(crate) struct WsInline {
     pub(crate) value: String,
 }
 
+/// 工作区文件树右键菜单：记录目标与弹出位置。
+#[derive(Clone, Debug)]
+pub(crate) struct WsContextMenu {
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) path: String,
+    pub(crate) dir: bool,
+}
+
 /// 磁盘指纹：mtime 纳秒 + 文件长度，用来发现外部修改并挡掉自己保存触发的事件。
 pub(crate) type Fingerprint = (u128, u64);
 
