@@ -531,6 +531,7 @@ impl WindowApp {
             self.last_title = title;
         }
         self.update_ime_cursor(&window);
+        self.update_cursor_icon(&window);
     }
 
     pub(crate) fn update_ime_cursor(&mut self, window: &Window) {
@@ -581,12 +582,32 @@ impl WindowApp {
             (_, _, true, _) | (_, _, _, true) => Some(CursorIcon::NsResize),
             _ => None,
         };
+        let over_find_input = self.state.find_open
+            && (self.state.hits.find.field.hit(self.cursor)
+                || self.state.hits.find.replace_field.hit(self.cursor));
+        let over_findbar = self.state.find_open && self.state.hits.find.bar.hit(self.cursor);
+        // 菜单、右键菜单、弹窗、查找栏下拉菜单等浮层都使用默认箭头光标，
+        // 不跟随正文区域显示文字输入光标。
+        let overlay_open = self.state.menu_open.is_some()
+            || self.state.sub_open.is_some()
+            || self.state.ws_context.is_some()
+            || self.state.dialog.is_some()
+            || self.state.confirm.is_some()
+            || self.state.find_menu_open;
         let icon = if let Some(ic) = icon {
             ic
         } else if self.state.scrollbar_drag.is_some()
             || scrollbar_geom(&self.state).is_some_and(|sb| sb.track.hit(self.cursor))
         {
             CursorIcon::Default
+        } else if overlay_open {
+            CursorIcon::Default
+        } else if over_findbar {
+            if over_find_input {
+                CursorIcon::Text
+            } else {
+                CursorIcon::Default
+            }
         } else if y >= g.body_top && y <= g.body_bottom && x >= g.sidebar_w {
             if self.state.mode == Mode::Reading {
                 CursorIcon::Default

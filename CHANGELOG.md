@@ -8,6 +8,7 @@
 
 ### 自绘桌面端（desktop）
 
+- 修复菜单和浮层上的鼠标光标状态：打开主菜单 / 子菜单 / 右键菜单 / 弹窗 / 确认框 / 查找栏下拉菜单时统一使用默认箭头光标，不再因位于正文区域而保持文本光标；查找栏内仅查找与替换输入框显示文本光标，按钮区域恢复默认光标；重绘后同步刷新光标状态
 - 修复中英文混排文字“错位”：`cosmic-text` 默认字体族写死为 Open Sans / Noto Sans Mono / DejaVu Serif，Windows 未安装时会逐字形回退，600 字重中文会在等线、Yu Gothic UI 等字体间混用，拉丁字母落到 Segoe UI，基线字宽不一致；新增平台字体初始化，按系统已安装字体显式绑定 SansSerif / Monospace / Serif（Windows 优先 Microsoft YaHei UI / Cascadia Code / SimSun），同一段文字统一使用同一字体族
 - 弹窗界面尽量复用抽离后的公共组件：弹窗卡片绘制抽成 `paint_card`（`Div` + `paint_div`），关于弹窗用 `Row` / `Column` 组织图标块、应用名版本与说明文案；确认弹窗用 `Column` 排标题正文、`Row` 排按钮；设置弹窗用 `Row` 组织加减按钮 / 滑块 / 说明与底部操作栏；快捷键弹窗用 `Row` 排键帽与说明；弹窗外壳继续统一使用 `Dialog` / `Button` / `Select` / `Range` / `Checkbox` / `Kbd` 等公共组件
 - 修复远程图片下载缓存无法显示：缓存文件统一以 `.img` 落盘，`image` crate 按扩展名无法识别格式导致尺寸探测与解码失败，只能回退 alt 文本；现改为按文件内容嗅探格式读取尺寸与解码，补 `.img` 缓存尺寸回归测试
