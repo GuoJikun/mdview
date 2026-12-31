@@ -52,6 +52,7 @@ impl WindowApp {
             last_title: String::new(),
             last_cursor: Some(CursorIcon::Default),
             last_ime_rect: None,
+            next_frame: now,
         }
     }
 
@@ -153,6 +154,7 @@ impl WindowApp {
         window.set_visible(true);
         app.needs_repaint = true;
         app.request_redraw();
+        app.next_frame = Instant::now() + Duration::from_millis(15);
         app
     }
 
@@ -467,7 +469,6 @@ impl WindowApp {
     /// 状态变化：标记需要重新排版 / 重画场景
     pub(crate) fn invalidate(&mut self) {
         self.needs_repaint = true;
-        self.request_redraw();
     }
 
     /// 把原生底材同步到当前主题的明暗；系统底材未变化时不重复调用。

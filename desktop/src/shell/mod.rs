@@ -63,6 +63,8 @@ struct WindowApp {
     pub(crate) last_title: String,
     pub(crate) last_cursor: Option<CursorIcon>,
     pub(crate) last_ime_rect: Option<(f32, f32, f32, f32)>,
+    /// 下一帧最早可请求重绘的时间（约 60fps 的帧节奏，避免拖动时高频触发 FIFO 阻塞）
+    pub(crate) next_frame: Instant,
 }
 
 struct App {
@@ -308,6 +310,16 @@ impl ApplicationHandler<AppEvent> for App {
             } else {
                 Duration::from_millis(250)
             };
+            // 统一按约 60fps 帧节奏调度重绘；连续鼠标事件只合帧，不重复排队渲染。
+            if app.needs_repaint {
+                let now = Instant::now();
+                if app.next_frame <= now {
+                    app.request_redraw();
+                    app.next_frame = now + Duration::from_millis(15);
+                } else {
+                    window_wait = window_wait.min(app.next_frame.saturating_duration_since(now));
+                }
+            }
             // 有 Toast 在显示时把下一次唤醒卡到截止时间，保证 3 秒准时收起
             if let Some(until) = app.state.toast_until {
                 let rem = until.saturating_duration_since(Instant::now());
