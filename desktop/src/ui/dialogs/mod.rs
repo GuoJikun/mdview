@@ -11,7 +11,7 @@ pub(crate) use confirm::paint_confirm;
 /// 投影向四周均匀扩散并逐层渐淡，只用来表示悬浮层级。
 pub(super) fn paint_card(p: &mut Painter<'_>, card: Rect) {
     let div =
-        Div::new(10.0, p.pal.tile_border, p.pal.control).soft_shadow(6.0, hexa(0x000000, 0.16));
+        Div::new(10.0, p.pal.tile_border, p.pal.control).soft_shadow(6.0, hexa(0x000000, 0.14));
     paint_div(p, LAYER_MODAL, card, &div);
 }
 
