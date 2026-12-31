@@ -116,9 +116,14 @@ pub fn resolve(base_dir: Option<&Path>, cache_dir: Option<&Path>, src: &str) -> 
     Some(cand_canon)
 }
 
-/// 只读文件头拿图片像素尺寸（不整图解码）。
+/// 只读文件头拿图片像素尺寸（不整图解码）。按内容嗅探格式，
+/// 兼容远程图片缓存的 `.img` 这类无扩展名格式文件。
 pub fn dims(path: &Path) -> Option<(u32, u32)> {
-    image::image_dimensions(path)
+    image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
         .ok()
         .filter(|(w, h)| *w > 0 && *h > 0)
 }
@@ -155,6 +160,32 @@ mod tests {
         let path = remote_cache_path(&dir, url);
         std::fs::write(&path, b"x").unwrap();
         assert_eq!(resolve(None, Some(&dir), url), Some(path));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn dims_sniffs_content_for_remote_img_extension() {
+        let dir = std::env::temp_dir().join(format!(
+            "mdview-img-dims-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("remote.img");
+        let rgba = vec![255u8; 2 * 3 * 4];
+        image::save_buffer_with_format(
+            &path,
+            &rgba,
+            2,
+            3,
+            image::ColorType::Rgba8,
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+        assert_eq!(dims(&path), Some((2, 3)));
         let _ = std::fs::remove_dir_all(dir);
     }
 }
