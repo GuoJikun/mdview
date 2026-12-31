@@ -344,6 +344,21 @@ impl WindowApp {
             self.run_action("open-folder");
             return;
         }
+        // 文档滚动条：点轨道任意处跳转并开始拖动，按住滑块拖动时保持抓取偏移。
+        if let Some(sb) = scrollbar_geom(&self.state) {
+            if sb.track.hit(p) {
+                if sb.thumb.hit(p) {
+                    self.state.scrollbar_drag = Some(p.1 - sb.thumb.y);
+                } else {
+                    let room = (sb.view_h - sb.thumb.h).max(1.0);
+                    let ratio = ((p.1 - sb.track.y - sb.thumb.h * 0.5) / room).clamp(0.0, 1.0);
+                    self.state.set_scroll_ratio(ratio);
+                    self.state.scrollbar_drag = Some(sb.thumb.h * 0.5);
+                }
+                self.invalidate();
+                return;
+            }
+        }
         // 文档区
         let g = self.state.geom();
         let doc_rect = Rect::new(
@@ -565,7 +580,22 @@ impl WindowApp {
                     self.state.hover_title = hover;
                     self.invalidate();
                 }
-                if self.state.mouse_selecting && self.state.mode != Mode::Reading {
+                let hover_scroll = self.state.scrollbar_drag.is_some()
+                    || scrollbar_geom(&self.state).is_some_and(|sb| sb.track.hit(self.cursor));
+                if hover_scroll != self.state.scrollbar_hover {
+                    self.state.scrollbar_hover = hover_scroll;
+                    self.invalidate();
+                }
+                if let Some(offset) = self.state.scrollbar_drag {
+                    if let Some(sb) = scrollbar_geom(&self.state) {
+                        let room = (sb.view_h - sb.thumb.h).max(1.0);
+                        let top = (self.cursor.1 - offset).clamp(sb.track.y, sb.track.y + room);
+                        self.state.set_scroll_ratio((top - sb.track.y) / room);
+                    } else {
+                        self.state.scrollbar_drag = None;
+                    }
+                    self.invalidate();
+                } else if self.state.mouse_selecting && self.state.mode != Mode::Reading {
                     let p = self.cursor;
                     let g = self.state.geom();
                     if p.0 >= g.sidebar_w && p.1 >= g.body_top && p.1 <= g.body_bottom {
@@ -603,6 +633,12 @@ impl WindowApp {
                     }
                     ElementState::Released => {
                         self.state.mouse_selecting = false;
+                        let was_dragging = self.state.scrollbar_drag.take().is_some();
+                        self.state.scrollbar_hover =
+                            scrollbar_geom(&self.state).is_some_and(|sb| sb.track.hit(self.cursor));
+                        if was_dragging {
+                            self.invalidate();
+                        }
                     }
                 }
             }
@@ -613,12 +649,34 @@ impl WindowApp {
             }
             WindowEvent::Focused(false) => {
                 self.state.mouse_selecting = false;
+                let mut changed = false;
+                if self.state.scrollbar_drag.take().is_some() {
+                    changed = true;
+                }
+                if self.state.scrollbar_hover {
+                    self.state.scrollbar_hover = false;
+                    changed = true;
+                }
                 if self.state.hover_title.take().is_some() {
+                    changed = true;
+                }
+                if changed {
                     self.invalidate();
                 }
             }
             WindowEvent::CursorLeft { .. } => {
+                let mut changed = false;
+                if self.state.scrollbar_drag.take().is_some() {
+                    changed = true;
+                }
+                if self.state.scrollbar_hover {
+                    self.state.scrollbar_hover = false;
+                    changed = true;
+                }
                 if self.state.hover_title.take().is_some() {
+                    changed = true;
+                }
+                if changed {
                     self.invalidate();
                 }
             }

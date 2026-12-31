@@ -15,6 +15,12 @@ impl State {
         d.scroll_y = (d.scroll_y + dy).clamp(0.0, max);
         self.sync_outline();
     }
+    /// 按 0..1 比例直接定位文档滚动（滚动条拖动 / 点击轨道）。
+    pub(crate) fn set_scroll_ratio(&mut self, ratio: f32) {
+        let max = self.max_scroll();
+        self.doc_mut().scroll_y = ratio.clamp(0.0, 1.0) * max;
+        self.sync_outline();
+    }
     /// 按真实标题坐标同步当前大纲项（基准线在正文顶部下方 80px，不用滚动百分比）。
     pub(crate) fn sync_outline(&mut self) {
         let Some(lay) = &self.layout else {
@@ -35,6 +41,41 @@ impl State {
         }
         self.outline_active = active;
     }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ScrollbarGeom {
+    pub(crate) track: Rect,
+    pub(crate) thumb: Rect,
+    pub(crate) view_h: f32,
+}
+
+/// 文档纵向滚动条几何：14px 可点击轨道（避开右侧 6px 窗口缩放边），8px 滑块。
+pub(crate) fn scrollbar_geom(state: &State) -> Option<ScrollbarGeom> {
+    let g = state.geom();
+    let lay = state.layout.as_ref()?;
+    let view_h = (g.body_bottom - g.body_top).max(1.0);
+    if lay.total_height <= view_h {
+        return None;
+    }
+    let max_scroll = state.max_scroll();
+    if max_scroll <= 0.0 {
+        return None;
+    }
+    let thumb_h = (view_h * view_h / (view_h + max_scroll)).clamp(32.0, view_h);
+    let ratio = (state.doc().scroll_y / max_scroll).clamp(0.0, 1.0);
+    let track = Rect::new(g.w - 20.0, g.body_top, 14.0, view_h);
+    let thumb = Rect::new(
+        track.x + 3.0,
+        g.body_top + ratio * (view_h - thumb_h),
+        8.0,
+        thumb_h,
+    );
+    Some(ScrollbarGeom {
+        track,
+        thumb,
+        view_h,
+    })
 }
 
 pub(crate) fn hit_doc(state: &State, p: (f32, f32)) -> Option<usize> {
@@ -196,5 +237,30 @@ mod tests {
                 (y.start, y.end, y.y, y.height)
             );
         }
+    }
+
+    #[test]
+    fn scrollbar_geometry_and_ratio_scroll() {
+        let mut gpu = crate::render::create_headless_gpu();
+        let mut st = State::new();
+        st.window_size = (900.0, 600.0);
+        st.scale = 1.0;
+        let mut src = String::new();
+        for i in 0..80 {
+            src.push_str(&format!("第 {i} 段\n\n"));
+        }
+        st.docs[0] = Doc::from_text(1, None, src, TextEncoding::Utf8);
+        st.ensure_layout(&mut gpu.font_system);
+        let sb = scrollbar_geom(&st).expect("long document should show scrollbar");
+        assert!(sb.track.w >= 14.0 && sb.thumb.w >= 8.0);
+        assert!(sb.thumb.y >= sb.track.y);
+        assert!(sb.thumb.y + sb.thumb.h <= sb.track.y + sb.track.h + 0.01);
+        st.set_scroll_ratio(0.5);
+        let mid = scrollbar_geom(&st).unwrap();
+        assert!((st.doc().scroll_y - st.max_scroll() * 0.5).abs() < 0.01);
+        assert!(mid.thumb.y > sb.thumb.y);
+        st.set_scroll_ratio(1.0);
+        let end = scrollbar_geom(&st).unwrap();
+        assert!((end.thumb.y + end.thumb.h - (end.track.y + end.track.h)).abs() < 0.01);
     }
 }

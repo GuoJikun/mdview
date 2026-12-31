@@ -78,6 +78,8 @@ pub(crate) struct UiHits {
     pub(crate) empty_new: Rect,
     pub(crate) empty_open: Rect,
     pub(crate) empty_folder: Rect,
+    pub(crate) scroll_track: Rect,
+    pub(crate) scroll_thumb: Rect,
     pub(crate) find: FindHits,
     pub(crate) menu_popup: Rect,
     pub(crate) menu_rows: Vec<MenuRowHit>,

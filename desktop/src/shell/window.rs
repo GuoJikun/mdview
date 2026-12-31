@@ -423,6 +423,12 @@ impl WindowApp {
             window.set_cursor(ic);
             return;
         }
+        if self.state.scrollbar_drag.is_some()
+            || scrollbar_geom(&self.state).is_some_and(|sb| sb.track.hit(self.cursor))
+        {
+            window.set_cursor(CursorIcon::Default);
+            return;
+        }
         if y >= g.body_top && y <= g.body_bottom && x >= g.sidebar_w {
             if self.state.mode == Mode::Reading {
                 window.set_cursor(CursorIcon::Default);

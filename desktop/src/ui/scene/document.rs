@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn paint_document(p: &mut Painter<'_>, s: &State, g: &Geom, _hits: &mut UiHits) -> bool {
+pub(super) fn paint_document(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mut UiHits) -> bool {
     let layout = s.layout.as_ref();
     // 文档区
     let doc_clip = [
@@ -372,21 +372,34 @@ pub(super) fn paint_document(p: &mut Painter<'_>, s: &State, g: &Geom, _hits: &m
             }
         }
 
-        // 滚动条
-        let view_h = (g.body_bottom - g.body_top).max(1.0);
-        if lay.total_height > view_h {
-            let max_scroll = (lay.total_height - view_h).max(1.0);
-            let thumb_h = (view_h * view_h / lay.total_height).clamp(28.0, view_h);
-            let t = (doc.scroll_y / max_scroll).clamp(0.0, 1.0);
-            let ty = g.body_top + t * (view_h - thumb_h);
+        // 滚动条：悬停 / 拖动时显示轨道底并加深滑块。
+        if let Some(sb) = crate::state::view::scrollbar_geom(s) {
+            hits.scroll_track = sb.track;
+            hits.scroll_thumb = sb.thumb;
+            let active = s.scrollbar_hover || s.scrollbar_drag.is_some();
+            if active {
+                p.rrect(
+                    LAYER_POPUP,
+                    sb.track.x,
+                    sb.track.y,
+                    sb.track.w,
+                    sb.track.h,
+                    sb.track.w * 0.5,
+                    p.pal.scroll_track,
+                );
+            }
             p.rrect(
-                LAYER_BASE,
-                g.w - 9.0,
-                ty,
-                6.0,
-                thumb_h,
-                3.0,
-                p.pal.faint.with_a(0.35),
+                LAYER_POPUP,
+                sb.thumb.x,
+                sb.thumb.y,
+                sb.thumb.w,
+                sb.thumb.h,
+                sb.thumb.w * 0.5,
+                if active {
+                    p.pal.scroll_thumb_hover
+                } else {
+                    p.pal.scroll_thumb
+                },
             );
         }
     }

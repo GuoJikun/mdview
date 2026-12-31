@@ -93,6 +93,10 @@ pub(crate) struct State {
     pub(crate) layout: Option<DocLayout>,
     layout_key: Option<LayoutKey>,
     block_cache: span_layout::BlockCache,
+    /// 鼠标悬停在文档滚动条轨道 / 滑块上。
+    pub(crate) scrollbar_hover: bool,
+    /// 正在拖动滚动条时，按下点相对滑块顶部的偏移。
+    pub(crate) scrollbar_drag: Option<f32>,
     pub(crate) preedit: String,
     pub(crate) ime_enabled: bool,
     pub(crate) mouse_selecting: bool,
@@ -153,6 +157,8 @@ impl State {
             layout: None,
             layout_key: None,
             block_cache: Default::default(),
+            scrollbar_hover: false,
+            scrollbar_drag: None,
             preedit: String::new(),
             ime_enabled: false,
             mouse_selecting: false,
