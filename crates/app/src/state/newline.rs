@@ -15,6 +15,36 @@ impl AppState {
         }
     }
 
+    /// 行尾插入点：光标停在视觉行尾时可能位于隐藏闭合标记之前（`**`、`` ` ``、
+    /// `](url)`），插入换行前先越过这一行末尾的隐藏标记，保持行内容完整并真的在当前行下方开新行。
+    pub(super) fn line_end_insert_byte(&self) -> usize {
+        let len = self.document.len_bytes();
+        let mut byte = self.caret_byte().unwrap_or(len);
+        let Some((id, _)) = self.layout.locate(self.selection.head) else {
+            return byte;
+        };
+        let Some(block) = self.parsed.blocks.get(id.0) else {
+            return byte;
+        };
+        loop {
+            let Some(range) = block
+                .hidden
+                .iter()
+                .find(|r| r.start <= byte && byte < r.end)
+            else {
+                break;
+            };
+            let at_line_end = range.end == block.byte.end
+                || range.end >= len
+                || (range.end < len && self.document.slice_bytes(range.end..range.end + 1) == "\n");
+            if !at_line_end {
+                break;
+            }
+            byte = range.end;
+        }
+        byte
+    }
+
     /// 文本类块：Delete 在块尾时可以把下一块接上来。
     ///
     /// 代码块、表格、分隔线、HTML 块不参与——在它们两侧吞掉空行会把语法弄坏。
@@ -62,7 +92,7 @@ impl AppState {
         }
         match kind {
             BlockKind::CodeBlock { .. } | BlockKind::Html => {
-                let at = self.caret_char_offset();
+                let at = self.document.byte_to_char(self.line_end_insert_byte());
                 self.apply(at..at, "\n")
             }
             // 表格的换行是**结构**分隔符，不是内容：插一个裸换行等于把这一行劈成
@@ -74,7 +104,7 @@ impl AppState {
                 };
                 match analyze_line(&prefix) {
                     Some(info) if !info.empty_item => {
-                        let at = self.caret_char_offset();
+                        let at = self.document.byte_to_char(self.line_end_insert_byte());
                         self.apply(at..at, &format!("\n{}", info.repeat))
                     }
                     Some(_) => {
@@ -122,12 +152,30 @@ impl AppState {
     /// 留的落点，光标已经在空行上了，回车只该多一个换行。漏掉它的话
     /// `abc` 连按两次回车会得到 `abc\n\n\n\n`——空了一整行。
     pub(super) fn split_paragraph(&mut self) -> Vec<Effect> {
-        let at = self.caret_char_offset();
+        let byte = self.line_end_insert_byte();
+        let at = self.document.byte_to_char(byte);
         let in_empty_paragraph = self
             .layout
             .locate(self.selection.head)
             .and_then(|(id, _)| self.parsed.blocks.get(id.0))
             .is_some_and(|b| b.byte.is_empty());
-        self.apply(at..at, if in_empty_paragraph { "\n" } else { "\n\n" })
+        if in_empty_paragraph {
+            return self.apply(at..at, "\n");
+        }
+        // 在块内软换行的行尾按回车：后面只紧跟一个 `\n` + 下一行内容。
+        // 直接插两个换行只有 3 个 `\n`，解析器会把它当成分隔而不是空段落，
+        // 光标随即被吸附到下一块；这里补到 4 个 `\n` 并把光标放进中间空段落。
+        let len = self.document.len_bytes();
+        let mut next = byte;
+        let mut run = 0usize;
+        while next < len && self.document.slice_bytes(next..next + 1) == "\n" {
+            run += 1;
+            next += 1;
+        }
+        if run > 0 && next < len {
+            let insert = if run == 1 { "\n\n\n" } else { "\n\n" };
+            return self.apply_with_caret(at..at, insert, Some(at + 2));
+        }
+        self.apply(at..at, "\n\n")
     }
 }

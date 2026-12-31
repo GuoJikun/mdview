@@ -6,6 +6,7 @@ mod edit;
 mod file;
 mod indent;
 mod inline;
+mod newline;
 mod selection;
 mod table;
 
