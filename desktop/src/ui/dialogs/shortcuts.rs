@@ -69,12 +69,15 @@ pub(super) fn paint_contents(
         col.skip(24.0);
         for (keys, label) in items.iter() {
             let gy = col.y();
-            let _ = paint_kbd(p, LAYER_MODAL, cx, gy, keys);
+            let mut row = Row::new(cx, gy, 20.0, 8.0);
+            let kbd_slot = row.place(132.0);
+            let _ = paint_kbd(p, LAYER_MODAL, kbd_slot.x, kbd_slot.y, keys);
+            let label_r = row.place(0.0);
             let _ = p.text_center_y(
                 LAYER_MODAL,
                 label,
-                cx + 140.0,
-                gy + 10.0,
+                label_r.x,
+                label_r.y + 10.0,
                 13.0,
                 Weight::NORMAL,
                 p.pal.text2,
@@ -84,7 +87,8 @@ pub(super) fn paint_contents(
             col.skip(28.0);
         }
     }
-    let ok = Rect::new(x + w - 80.0, y + h - 44.0, 64.0, 28.0);
+    let mut actions = Row::new(x + w - 80.0, y + h - 44.0, 28.0, 0.0);
+    let ok = actions.place(64.0);
     hits.dialog.ok = ok;
     let focused = crate::accessibility::current_dialog_focus(s) == Some("ok");
     paint_button(

@@ -7,6 +7,19 @@ mod shortcuts;
 
 pub(crate) use confirm::paint_confirm;
 
+/// 弹窗卡片：复用公共 `Div` 组件的圆角面板 + 边框 + 投影。
+pub(super) fn paint_card(p: &mut Painter<'_>, card: Rect) {
+    let div = Div::new(10.0, p.pal.tile_border, p.pal.control).shadow(
+        -6.0,
+        10.0,
+        12.0,
+        0.0,
+        14.0,
+        hexa(0x000000, 0.08),
+    );
+    paint_div(p, LAYER_MODAL, card, &div);
+}
+
 pub(crate) fn paint_dialog(
     p: &mut Painter<'_>,
     s: &State,
@@ -23,15 +36,7 @@ pub(crate) fn paint_dialog(
     let layout = Dialog::centered(g.w, g.h, w, h);
     let (x, y) = (layout.card.x, layout.card.y);
     hits.dialog.card = layout.card;
-    let div = Div::new(10.0, p.pal.tile_border, p.pal.control).shadow(
-        -6.0,
-        10.0,
-        12.0,
-        0.0,
-        14.0,
-        hexa(0x000000, 0.08),
-    );
-    paint_div(p, LAYER_MODAL, layout.card, &div);
+    paint_card(p, layout.card);
     let _ = p.text(
         LAYER_MODAL,
         title,

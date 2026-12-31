@@ -60,14 +60,16 @@ pub(super) fn paint_contents(
     let row = col.place(44.0);
     let ry = row.y;
     label(p, ry, "字号");
-    let minus = Rect::new(x + 102.0, ry, 26.0, 26.0);
-    let plus = Rect::new(x + w - 42.0, ry, 26.0, 26.0);
+    let mut controls = Row::new(x + 102.0, ry, 26.0, 10.0);
+    let minus = controls.place(26.0);
+    let range_slot = controls.place(w - 190.0);
+    let plus = controls.place(26.0);
     paint_step_button(p, LAYER_MODAL, minus, "−", 13.0, is_focus("size-dec"));
     paint_step_button(p, LAYER_MODAL, plus, "+", 14.0, is_focus("size-inc"));
     paint_range(
         p,
         LAYER_MODAL,
-        Rect::new(x + 138.0, ry + 11.0, w - 190.0, 4.0),
+        Rect::new(range_slot.x, range_slot.y + 11.0, range_slot.w, 4.0),
         0.0,
     );
     let _ = p.text(
@@ -87,15 +89,17 @@ pub(super) fn paint_contents(
     let row = col.place(46.0);
     let ry = row.y;
     label(p, ry, "正文宽度");
-    let minus2 = Rect::new(x + 102.0, ry, 26.0, 26.0);
-    let plus2 = Rect::new(x + w - 42.0, ry, 26.0, 26.0);
+    let mut controls = Row::new(x + 102.0, ry, 26.0, 10.0);
+    let minus2 = controls.place(26.0);
+    let range_slot = controls.place(w - 190.0);
+    let plus2 = controls.place(26.0);
     paint_step_button(p, LAYER_MODAL, minus2, "−", 13.0, is_focus("width-dec"));
     paint_step_button(p, LAYER_MODAL, plus2, "+", 14.0, is_focus("width-inc"));
     let width_ratio = ((s.prefs.width - 520.0) / 580.0).clamp(0.0, 1.0);
     paint_range(
         p,
         LAYER_MODAL,
-        Rect::new(x + 138.0, ry + 11.0, w - 190.0, 4.0),
+        Rect::new(range_slot.x, range_slot.y + 11.0, range_slot.w, 4.0),
         width_ratio,
     );
     let _ = p.text(
@@ -115,18 +119,21 @@ pub(super) fn paint_contents(
     let row = col.place(36.0);
     let ry = row.y;
     label(p, ry, "自动保存");
+    let mut auto_row = Row::new(x + 102.0, ry, 20.0, 10.0);
+    let check_r = auto_row.place(20.0);
     paint_checkbox_focus(
         p,
         LAYER_MODAL,
-        Rect::new(x + 102.0, ry, 20.0, 20.0),
+        check_r,
         s.prefs.autosave,
         is_focus("autosave"),
     );
+    let note_r = auto_row.place((w - 118.0 - 30.0).max(1.0));
     let _ = p.text(
         LAYER_MODAL,
         "每 5 秒静默写回原文件；未命名文档走崩溃备份",
-        x + 132.0,
-        ry + 4.0,
+        note_r.x,
+        note_r.y + 4.0,
         11.5,
         Weight::NORMAL,
         p.pal.text3,
@@ -141,8 +148,10 @@ pub(super) fn paint_contents(
     let row = col.place(40.0);
     let ry = row.y;
     label(p, ry, "Tab 宽度");
-    let tab_minus = Rect::new(x + 102.0, ry, 26.0, 26.0);
-    let tab_plus = Rect::new(x + w - 42.0, ry, 26.0, 26.0);
+    let mut tab_row = Row::new(x + 102.0, ry, 26.0, 0.0);
+    let tab_minus = tab_row.place(26.0);
+    let _ = tab_row.place((w - 170.0).max(1.0));
+    let tab_plus = tab_row.place(26.0);
     paint_step_button(p, LAYER_MODAL, tab_minus, "−", 13.0, is_focus("tab-dec"));
     paint_step_button(p, LAYER_MODAL, tab_plus, "+", 14.0, is_focus("tab-inc"));
     let _ = p.text(
@@ -183,8 +192,9 @@ pub(super) fn paint_contents(
         None,
     );
 
-    let ok = Rect::new(x + w - 80.0, y + h - 44.0, 64.0, 28.0);
-    let reset = Rect::new(x + w - 152.0, y + h - 44.0, 64.0, 28.0);
+    let mut actions = Row::new(x + w - 152.0, y + h - 44.0, 28.0, 8.0);
+    let reset = actions.place(64.0);
+    let ok = actions.place(64.0);
     hits.dialog.ok = ok;
     hits.dialog.reset = reset;
     paint_button(
