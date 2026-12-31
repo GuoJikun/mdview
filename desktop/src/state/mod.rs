@@ -66,6 +66,7 @@ pub(crate) struct State {
     pub(crate) sub_focus: Option<usize>,
     pub(crate) dialog: Option<DialogKind>,
     pub(crate) confirm: Option<ConfirmState>,
+    pub(crate) open_select: Option<OpenSelect>,
     pub(crate) dialog_focus: usize,
     pub(crate) confirm_focus: usize,
     pub(crate) pending_recovery: Vec<persist::RecoveredBackup>,
@@ -143,6 +144,7 @@ impl State {
             sub_focus: None,
             dialog: None,
             confirm: None,
+            open_select: None,
             dialog_focus: 0,
             confirm_focus: 0,
             pending_recovery: Vec::new(),
@@ -205,6 +207,93 @@ impl State {
 
     pub(crate) fn alloc_id(&mut self) -> u64 {
         NEXT_DOC_ID.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub(crate) fn open_select_menu(&mut self, binding: SelectBinding) {
+        let selected = binding.selected_index(&self.prefs);
+        let visible = ui::select_list_visible_rows(binding.options().len());
+        let scroll = if selected >= visible {
+            selected + 1 - visible
+        } else {
+            0
+        };
+        self.open_select = Some(OpenSelect {
+            binding,
+            highlighted: selected,
+            scroll,
+        });
+    }
+
+    pub(crate) fn toggle_select_menu(&mut self, binding: SelectBinding) {
+        if self
+            .open_select
+            .as_ref()
+            .is_some_and(|open| open.binding == binding)
+        {
+            self.open_select = None;
+        } else {
+            self.open_select_menu(binding);
+        }
+    }
+
+    pub(crate) fn close_select_menu(&mut self) {
+        self.open_select = None;
+    }
+
+    pub(crate) fn move_select_highlight(&mut self, delta: isize) {
+        let Some(open) = self.open_select.as_mut() else {
+            return;
+        };
+        let count = open.binding.options().len();
+        if count == 0 {
+            return;
+        }
+        open.highlighted =
+            (open.highlighted.min(count - 1) as isize + delta).rem_euclid(count as isize) as usize;
+        let visible = ui::select_list_visible_rows(count);
+        if open.highlighted < open.scroll {
+            open.scroll = open.highlighted;
+        } else if open.highlighted >= open.scroll + visible {
+            open.scroll = open.highlighted + 1 - visible;
+        }
+    }
+
+    pub(crate) fn select_edge(&mut self, end: bool) {
+        let Some(open) = self.open_select.as_mut() else {
+            return;
+        };
+        let count = open.binding.options().len();
+        if count == 0 {
+            return;
+        }
+        open.highlighted = if end { count - 1 } else { 0 };
+        let visible = ui::select_list_visible_rows(count);
+        open.scroll = if end {
+            count.saturating_sub(visible)
+        } else {
+            0
+        };
+    }
+
+    pub(crate) fn scroll_select_menu(&mut self, delta: isize) {
+        let Some(open) = self.open_select.as_mut() else {
+            return;
+        };
+        let count = open.binding.options().len();
+        let visible = ui::select_list_visible_rows(count);
+        let max = count.saturating_sub(visible) as isize;
+        open.scroll = (open.scroll as isize + delta).clamp(0, max) as usize;
+    }
+
+    pub(crate) fn choose_select(&mut self, index: Option<usize>) {
+        let Some(open) = self.open_select.take() else {
+            return;
+        };
+        let options = open.binding.options();
+        let idx = index.unwrap_or(open.highlighted);
+        if let Some((value, _)) = options.get(idx) {
+            open.binding.apply(&mut self.prefs, value);
+        }
     }
     pub(crate) fn active_index(&self) -> usize {
         self.active.min(self.docs.len().saturating_sub(1))

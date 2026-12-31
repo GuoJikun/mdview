@@ -251,8 +251,10 @@ impl WindowApp {
             A::Dialog(name) => {
                 if name == "ok" {
                     self.state.dialog = None;
+                    self.state.close_select_menu();
                 } else if name == "reset" {
                     self.state.prefs = Prefs::default();
+                    self.state.close_select_menu();
                 } else {
                     self.dialog_button(&name);
                 }
@@ -703,13 +705,7 @@ impl WindowApp {
 
     pub(crate) fn dialog_button(&mut self, name: &str) {
         match name {
-            "font" => {
-                self.state.prefs.font = match self.state.prefs.font {
-                    FontKind::Sans => FontKind::Serif,
-                    FontKind::Serif => FontKind::Mono,
-                    FontKind::Mono => FontKind::Sans,
-                };
-            }
+            "font" => self.state.toggle_select_menu(SelectBinding::Font),
             "size-dec" => {
                 self.state.prefs.font_size = (self.state.prefs.font_size - 1.0).clamp(11.0, 24.0)
             }
@@ -726,13 +722,7 @@ impl WindowApp {
                 self.state.prefs.tab_width = self.state.prefs.tab_width.saturating_sub(1).max(1)
             }
             "tab-inc" => self.state.prefs.tab_width = (self.state.prefs.tab_width + 1).min(8),
-            "startup-view" => {
-                self.state.prefs.startup_view = match self.state.prefs.startup_view {
-                    Mode::Wysiwyg => Mode::Reading,
-                    Mode::Reading => Mode::Source,
-                    Mode::Source => Mode::Wysiwyg,
-                }
-            }
+            "startup-view" => self.state.toggle_select_menu(SelectBinding::StartupView),
             "autosave" => self.state.prefs.autosave = !self.state.prefs.autosave,
             _ => {}
         }
@@ -840,9 +830,18 @@ impl WindowApp {
                 self.state.request_close_doc(i);
             }
             "close-window" => self.request_close(),
-            "settings" => self.state.dialog = Some(DialogKind::Settings),
-            "shortcuts" => self.state.dialog = Some(DialogKind::Shortcuts),
-            "about" => self.state.dialog = Some(DialogKind::About),
+            "settings" => {
+                self.state.close_select_menu();
+                self.state.dialog = Some(DialogKind::Settings);
+            }
+            "shortcuts" => {
+                self.state.close_select_menu();
+                self.state.dialog = Some(DialogKind::Shortcuts);
+            }
+            "about" => {
+                self.state.close_select_menu();
+                self.state.dialog = Some(DialogKind::About);
+            }
             "undo" => {
                 self.state.doc_mut().undo();
                 self.state.scroll_to_caret = true;

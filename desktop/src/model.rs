@@ -76,6 +76,87 @@ pub(crate) enum DialogKind {
     About,
 }
 
+/// 设置弹窗内下拉选择的绑定目标。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum SelectBinding {
+    Font,
+    StartupView,
+}
+
+impl SelectBinding {
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            SelectBinding::Font => "font",
+            SelectBinding::StartupView => "startup-view",
+        }
+    }
+
+    pub(crate) fn options(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            SelectBinding::Font => &[
+                ("sans", "系统无衬线"),
+                ("serif", "衬线（宋体类）"),
+                ("mono", "等宽"),
+            ],
+            SelectBinding::StartupView => &[
+                ("wysiwyg", "所见即所得"),
+                ("reading", "阅读视图"),
+                ("source", "源码视图"),
+            ],
+        }
+    }
+
+    pub(crate) fn selected_index(self, prefs: &Prefs) -> usize {
+        match self {
+            SelectBinding::Font => match prefs.font {
+                FontKind::Sans => 0,
+                FontKind::Serif => 1,
+                FontKind::Mono => 2,
+            },
+            SelectBinding::StartupView => match prefs.startup_view {
+                Mode::Wysiwyg => 0,
+                Mode::Reading => 1,
+                Mode::Source => 2,
+            },
+        }
+    }
+
+    pub(crate) fn selected_label(self, prefs: &Prefs) -> &'static str {
+        let options = self.options();
+        options
+            .get(self.selected_index(prefs))
+            .map(|(_, label)| *label)
+            .unwrap_or("")
+    }
+
+    pub(crate) fn apply(self, prefs: &mut Prefs, value: &str) {
+        match self {
+            SelectBinding::Font => {
+                prefs.font = match value {
+                    "serif" => FontKind::Serif,
+                    "mono" => FontKind::Mono,
+                    _ => FontKind::Sans,
+                };
+            }
+            SelectBinding::StartupView => {
+                prefs.startup_view = match value {
+                    "reading" => Mode::Reading,
+                    "source" => Mode::Source,
+                    _ => Mode::Wysiwyg,
+                };
+            }
+        }
+    }
+}
+
+/// 当前展开的下拉选择状态。
+#[derive(Clone, Debug)]
+pub(crate) struct OpenSelect {
+    pub(crate) binding: SelectBinding,
+    pub(crate) highlighted: usize,
+    pub(crate) scroll: usize,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum ConfirmKind {
     CloseWindow,
@@ -521,14 +602,6 @@ pub(crate) fn mode_tag(m: Mode) -> &'static str {
         Mode::Wysiwyg => "wysiwyg",
         Mode::Reading => "reading",
         Mode::Source => "source",
-    }
-}
-
-pub(crate) fn mode_label(m: Mode) -> &'static str {
-    match m {
-        Mode::Wysiwyg => "所见即所得",
-        Mode::Reading => "阅读视图",
-        Mode::Source => "源码视图",
     }
 }
 

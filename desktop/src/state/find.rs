@@ -7,6 +7,7 @@ impl State {
         self.find_menu_open = false;
         self.focus_field = FocusField::Find;
         self.dialog = None;
+        self.open_select = None;
         self.menu_open = None;
         self.sub_open = None;
     }

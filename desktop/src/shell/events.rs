@@ -97,6 +97,30 @@ impl WindowApp {
         // 弹窗
         if self.state.dialog.is_some() {
             let hits = self.state.hits.clone();
+            if self.state.open_select.is_some() {
+                if let Some((idx, _)) = hits.select_rows.iter().find(|(_, r)| r.hit(p)) {
+                    let idx = *idx;
+                    self.state.choose_select(Some(idx));
+                    return;
+                }
+                if let Some((name, _)) = hits
+                    .dialog_buttons
+                    .iter()
+                    .find(|(name, r)| (name == "font" || name == "startup-view") && r.hit(p))
+                {
+                    let binding = if name == "font" {
+                        SelectBinding::Font
+                    } else {
+                        SelectBinding::StartupView
+                    };
+                    self.state.toggle_select_menu(binding);
+                    return;
+                }
+                if hits.select_panel.hit(p) {
+                    return;
+                }
+                self.state.close_select_menu();
+            }
             for (name, r) in &hits.dialog_buttons {
                 if r.hit(p) {
                     self.dialog_button(name);
@@ -105,6 +129,7 @@ impl WindowApp {
             }
             if hits.dialog.ok.hit(p) {
                 self.state.dialog = None;
+                self.state.close_select_menu();
                 return;
             }
             if hits.dialog.reset.hit(p) {
@@ -507,6 +532,24 @@ impl WindowApp {
     }
 
     pub(crate) fn handle_wheel(&mut self, delta: MouseScrollDelta, p: (f32, f32)) {
+        if self.state.open_select.is_some() && self.state.hits.select_panel.hit(p) {
+            let step = match delta {
+                MouseScrollDelta::LineDelta(_, y) => -y.signum() as isize,
+                MouseScrollDelta::PixelDelta(pos) => {
+                    if pos.y > 0.0 {
+                        -1
+                    } else if pos.y < 0.0 {
+                        1
+                    } else {
+                        0
+                    }
+                }
+            };
+            if step != 0 {
+                self.state.scroll_select_menu(step);
+            }
+            return;
+        }
         let g = self.state.geom();
         if p.0 >= g.sidebar_w && p.1 >= g.body_top && p.1 <= g.body_bottom {
             let dy = match delta {
@@ -604,6 +647,24 @@ impl WindowApp {
                 self.cursor = ((position.x / sc) as f32, (position.y / sc) as f32);
                 let dragging = self.state.scrollbar_drag.is_some();
                 if !dragging {
+                    if let Some(idx) = self
+                        .state
+                        .hits
+                        .select_rows
+                        .iter()
+                        .find(|(_, r)| r.hit(self.cursor))
+                        .map(|(i, _)| *i)
+                        && self
+                            .state
+                            .open_select
+                            .as_ref()
+                            .is_some_and(|open| open.highlighted != idx)
+                    {
+                        if let Some(open) = self.state.open_select.as_mut() {
+                            open.highlighted = idx;
+                        }
+                        self.invalidate();
+                    }
                     let hover = self.title_button_at(self.cursor);
                     if hover != self.state.hover_title {
                         self.state.hover_title = hover;

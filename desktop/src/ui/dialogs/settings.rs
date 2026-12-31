@@ -45,12 +45,17 @@ pub(super) fn paint_contents(
     let ry = row.y;
     label(p, ry, "正文字体");
     let font_r = Rect::new(x + 102.0, ry, w - 118.0, 26.0);
-    let font_label = match s.prefs.font {
-        FontKind::Sans => "系统无衬线",
-        FontKind::Serif => "衬线（宋体类）",
-        FontKind::Mono => "等宽",
-    };
-    paint_select_focus(p, LAYER_MODAL, font_r, font_label, is_focus("font"));
+    let font_label = SelectBinding::Font.selected_label(&s.prefs);
+    let font_open = s
+        .open_select
+        .as_ref()
+        .is_some_and(|open| open.binding == SelectBinding::Font);
+    paint_select(
+        p,
+        LAYER_MODAL,
+        font_r,
+        &Select::new(font_label, is_focus("font"), &p.pal).open(font_open),
+    );
     hits.dialog_buttons.push(("font".into(), font_r));
 
     // 字号
@@ -162,12 +167,16 @@ pub(super) fn paint_contents(
     let ry = row.y;
     label(p, ry, "启动视图");
     let startup_r = Rect::new(x + 102.0, ry, w - 118.0, 26.0);
-    paint_select_focus(
+    let startup_label = SelectBinding::StartupView.selected_label(&s.prefs);
+    let startup_open = s
+        .open_select
+        .as_ref()
+        .is_some_and(|open| open.binding == SelectBinding::StartupView);
+    paint_select(
         p,
         LAYER_MODAL,
         startup_r,
-        mode_label(s.prefs.startup_view),
-        is_focus("startup-view"),
+        &Select::new(startup_label, is_focus("startup-view"), &p.pal).open(startup_open),
     );
     hits.dialog_buttons.push(("startup-view".into(), startup_r));
 
@@ -199,5 +208,38 @@ pub(super) fn paint_contents(
         LAYER_MODAL,
         reset,
         Button::secondary("恢复默认", 6.0).focused(is_focus("reset")),
+    );
+}
+
+pub(super) fn paint_open_select(
+    p: &mut Painter<'_>,
+    s: &State,
+    anchor: Rect,
+    viewport: Rect,
+    hits: &mut UiHits,
+) {
+    let Some(open) = s.open_select.as_ref() else {
+        return;
+    };
+    let options: Vec<SelectOption<'_>> = open
+        .binding
+        .options()
+        .iter()
+        .map(|(value, label)| SelectOption::new(value, label))
+        .collect();
+    let selected = Some(open.binding.selected_index(&s.prefs));
+    let layout = select_list_layout(anchor, options.len(), open.scroll, viewport);
+    hits.select_panel = layout.panel;
+    hits.select_rows.clear();
+    for (i, row) in layout.rows.iter().enumerate() {
+        hits.select_rows.push((layout.first + i, *row));
+    }
+    paint_select_list(
+        p,
+        LAYER_TOP,
+        &layout,
+        &options,
+        selected,
+        Some(open.highlighted),
     );
 }

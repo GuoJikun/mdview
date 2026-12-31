@@ -15,7 +15,6 @@ use winit::window::{CursorIcon, ResizeDirection, Window, WindowId};
 
 use crate::backdrop;
 use crate::doc;
-use crate::doc::FontKind;
 use crate::edit;
 use crate::geometry::*;
 use crate::model::*;

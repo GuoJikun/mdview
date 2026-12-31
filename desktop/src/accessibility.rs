@@ -275,11 +275,26 @@ pub(crate) fn build_tree_update(s: &State, hits: &UiHits) -> TreeUpdate {
         let mut children = Vec::new();
         for (index, name) in ids.iter().enumerate() {
             let label = dialog_control_label(kind, name);
+            let binding = match *name {
+                "font" => Some(SelectBinding::Font),
+                "startup-view" => Some(SelectBinding::StartupView),
+                _ => None,
+            };
             let mut node = if *name == "autosave" {
                 let mut cb = Node::new(Role::CheckBox);
                 cb.set_label(label);
                 cb.set_toggled(Toggled::from(s.prefs.autosave));
                 cb
+            } else if let Some(binding) = binding {
+                let mut combo = Node::new(Role::ComboBox);
+                combo.set_label(label);
+                combo.set_value(binding.selected_label(&s.prefs));
+                combo.set_expanded(
+                    s.open_select
+                        .as_ref()
+                        .is_some_and(|open| open.binding == binding),
+                );
+                combo
             } else {
                 let mut b = Node::new(Role::Button);
                 b.set_label(label);

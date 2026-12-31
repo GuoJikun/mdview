@@ -778,6 +778,27 @@ mod tests {
     }
 
     #[test]
+    fn select_menu_updates_preferences_and_closes() {
+        let mut st = State::new();
+        st.prefs = Prefs::default();
+        st.open_select_menu(SelectBinding::Font);
+        let open = st.open_select.as_ref().expect("应展开字体下拉");
+        assert_eq!(open.binding, SelectBinding::Font);
+        assert_eq!(open.highlighted, 0);
+        st.move_select_highlight(1);
+        assert_eq!(st.open_select.as_ref().unwrap().highlighted, 1);
+        st.choose_select(None);
+        assert!(st.open_select.is_none());
+        assert!(matches!(st.prefs.font, crate::doc::FontKind::Serif));
+
+        st.open_select_menu(SelectBinding::StartupView);
+        st.select_edge(true);
+        st.choose_select(None);
+        assert!(matches!(st.prefs.startup_view, Mode::Source));
+        assert!(st.open_select.is_none());
+    }
+
+    #[test]
     fn failed_remote_image_does_not_force_relayout_loop() {
         let mut gpu = crate::render::create_headless_gpu();
         let mut st = State::new();

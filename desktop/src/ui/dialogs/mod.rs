@@ -44,4 +44,19 @@ pub(crate) fn paint_dialog(
         DialogKind::Shortcuts => shortcuts::paint_contents(p, s, x, y, w, h, hits),
         DialogKind::About => about::paint_contents(p, s, x, y, w, h, hits),
     }
+    if kind == DialogKind::Settings
+        && let Some(open) = s.open_select.as_ref()
+        && let Some((_, anchor)) = hits
+            .dialog_buttons
+            .iter()
+            .find(|(name, _)| name == open.binding.id())
+    {
+        let viewport = Rect::new(
+            8.0,
+            g.body_top,
+            (g.w - 16.0).max(1.0),
+            (g.body_bottom - g.body_top).max(1.0),
+        );
+        settings::paint_open_select(p, s, *anchor, viewport, hits);
+    }
 }

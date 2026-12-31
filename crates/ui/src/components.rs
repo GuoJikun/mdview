@@ -644,11 +644,197 @@ pub fn paint_checkbox_focus<P: Canvas + ?Sized>(
     }
 }
 
-/// 下拉选择框的只读外观。
-pub fn paint_select<P: Canvas + ?Sized>(p: &mut P, layer: usize, r: Rect, label: &str) {
-    paint_select_focus(p, layer, r, label, false);
+pub const SELECT_ROW_HEIGHT: f32 = 26.0;
+pub const SELECT_LIST_PAD: f32 = 4.0;
+pub const SELECT_LIST_MAX_VISIBLE: usize = 8;
+
+/// 下拉选择框的选项描述。
+#[derive(Clone, Copy)]
+pub struct SelectOption<'a> {
+    pub value: &'a str,
+    pub label: &'a str,
+    pub disabled: bool,
 }
 
+impl<'a> SelectOption<'a> {
+    pub fn new(value: &'a str, label: &'a str) -> Self {
+        Self {
+            value,
+            label,
+            disabled: false,
+        }
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
+/// 收起状态的下拉选择框。
+#[derive(Clone, Copy)]
+pub struct Select<'a> {
+    pub label: &'a str,
+    pub placeholder: bool,
+    pub focused: bool,
+    pub open: bool,
+    pub disabled: bool,
+    pub radius: f32,
+    pub fill: Rgba,
+    pub border: Rgba,
+    pub focus_border: Rgba,
+    pub text_color: Rgba,
+    pub placeholder_color: Rgba,
+    pub font_size: f32,
+    pub weight: Weight,
+    pub pad_x: f32,
+}
+
+impl<'a> Select<'a> {
+    pub fn new(label: &'a str, focused: bool, pal: &Palette) -> Self {
+        Self {
+            label,
+            placeholder: false,
+            focused,
+            open: false,
+            disabled: false,
+            radius: 5.0,
+            fill: pal.control,
+            border: pal.border,
+            focus_border: pal.accent,
+            text_color: pal.text,
+            placeholder_color: pal.faint,
+            font_size: 12.0,
+            weight: Weight::NORMAL,
+            pad_x: 8.0,
+        }
+    }
+
+    pub fn placeholder(mut self, placeholder: bool) -> Self {
+        self.placeholder = placeholder;
+        self
+    }
+
+    pub fn open(mut self, open: bool) -> Self {
+        self.open = open;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn radius(mut self, radius: f32) -> Self {
+        self.radius = radius;
+        self
+    }
+
+    pub fn fill(mut self, fill: Rgba) -> Self {
+        self.fill = fill;
+        self
+    }
+
+    pub fn border(mut self, border: Rgba) -> Self {
+        self.border = border;
+        self
+    }
+
+    pub fn focus_border(mut self, focus_border: Rgba) -> Self {
+        self.focus_border = focus_border;
+        self
+    }
+
+    pub fn text_color(mut self, text_color: Rgba) -> Self {
+        self.text_color = text_color;
+        self
+    }
+
+    pub fn placeholder_color(mut self, placeholder_color: Rgba) -> Self {
+        self.placeholder_color = placeholder_color;
+        self
+    }
+
+    pub fn font_size(mut self, font_size: f32) -> Self {
+        self.font_size = font_size;
+        self
+    }
+
+    pub fn weight(mut self, weight: Weight) -> Self {
+        self.weight = weight;
+        self
+    }
+
+    pub fn pad_x(mut self, pad_x: f32) -> Self {
+        self.pad_x = pad_x;
+        self
+    }
+}
+
+/// 绘制下拉选择框的收起外观。
+pub fn paint_select<P: Canvas + ?Sized>(p: &mut P, layer: usize, r: Rect, select: &Select<'_>) {
+    let pal = *p.palette();
+    let active = select.focused || select.open;
+    let border = if select.disabled {
+        pal.hairline
+    } else if active {
+        select.focus_border
+    } else {
+        select.border
+    };
+    let fill = if select.disabled { pal.bg } else { select.fill };
+    p.border_rect(
+        layer,
+        r.x,
+        r.y,
+        r.w,
+        r.h,
+        select.radius,
+        if active { 2.0 } else { 1.0 },
+        border,
+        fill,
+    );
+    let arrow_r = Rect::new(r.x + r.w - 24.0, r.y, 24.0, r.h);
+    let arrow_color = if select.disabled {
+        pal.faint
+    } else if select.open {
+        pal.accent
+    } else {
+        pal.muted
+    };
+    let _ = paint_text(
+        p,
+        layer,
+        arrow_r,
+        &Text::new("▾", 11.0, Weight::NORMAL, arrow_color)
+            .align(TextAlign::Center)
+            .valign(TextVAlign::Middle),
+    );
+    let content_r = Rect::new(
+        r.x + select.pad_x,
+        r.y,
+        (r.w - select.pad_x - 26.0).max(1.0),
+        r.h,
+    );
+    let clip = Some([content_r.x, content_r.y, content_r.w, content_r.h]);
+    let color = if select.disabled {
+        pal.faint
+    } else if select.placeholder {
+        select.placeholder_color
+    } else {
+        select.text_color
+    };
+    let _ = paint_text(
+        p,
+        layer,
+        content_r,
+        &Text::new(select.label, select.font_size, select.weight, color)
+            .valign(TextVAlign::Middle)
+            .clip(clip),
+    );
+}
+
+/// 兼容旧调用：按标签和聚焦状态绘制收起态选择框。
 pub fn paint_select_focus<P: Canvas + ?Sized>(
     p: &mut P,
     layer: usize,
@@ -657,27 +843,138 @@ pub fn paint_select_focus<P: Canvas + ?Sized>(
     focused: bool,
 ) {
     let pal = *p.palette();
-    p.border_rect(
-        layer,
-        r.x,
-        r.y,
-        r.w,
-        r.h,
-        5.0,
-        if focused { 2.0 } else { 1.0 },
-        if focused { pal.accent } else { pal.border },
-        pal.control,
-    );
-    let _ = p.text(
-        layer,
-        label,
-        r.x + 8.0,
-        r.y + 5.0,
-        12.0,
-        Weight::NORMAL,
-        pal.text,
-        None,
-    );
+    paint_select(p, layer, r, &Select::new(label, focused, &pal));
+}
+
+pub fn select_list_visible_rows(option_count: usize) -> usize {
+    option_count.min(SELECT_LIST_MAX_VISIBLE)
+}
+
+#[derive(Clone, Debug)]
+pub struct SelectListLayout {
+    pub panel: Rect,
+    /// 当前可视行的矩形，与 `first..first + rows.len()` 的选项一一对应。
+    pub rows: Vec<Rect>,
+    pub first: usize,
+    pub visible_rows: usize,
+}
+
+/// 计算下拉选项面板的位置与可视行：优先向下展开，下方空间不足时向上翻转，
+/// 超出最大可见行数时按 `scroll` 截取窗口。
+pub fn select_list_layout(
+    anchor: Rect,
+    option_count: usize,
+    scroll: usize,
+    viewport: Rect,
+) -> SelectListLayout {
+    let visible_rows = select_list_visible_rows(option_count);
+    let panel_h = SELECT_LIST_PAD * 2.0 + visible_rows as f32 * SELECT_ROW_HEIGHT;
+    let gap = 2.0;
+    let below = viewport.y + viewport.h - (anchor.y + anchor.h);
+    let above = anchor.y - viewport.y;
+    let below_y = anchor.y + anchor.h + gap;
+    let above_y = anchor.y - panel_h - gap;
+    let y = if below >= panel_h || below >= above {
+        below_y
+    } else {
+        above_y
+    };
+    let max_y = (viewport.y + viewport.h - panel_h).max(viewport.y);
+    let y = y.clamp(viewport.y, max_y);
+    let x = anchor
+        .x
+        .min(viewport.x + viewport.w - anchor.w)
+        .max(viewport.x);
+    let panel = Rect::new(x, y, anchor.w, panel_h);
+    let max_scroll = option_count.saturating_sub(visible_rows);
+    let first = scroll.min(max_scroll);
+    let rows = (0..visible_rows)
+        .map(|i| {
+            Rect::new(
+                panel.x + SELECT_LIST_PAD,
+                panel.y + SELECT_LIST_PAD + i as f32 * SELECT_ROW_HEIGHT,
+                (panel.w - SELECT_LIST_PAD * 2.0).max(1.0),
+                SELECT_ROW_HEIGHT,
+            )
+        })
+        .collect();
+    SelectListLayout {
+        panel,
+        rows,
+        first,
+        visible_rows,
+    }
+}
+
+/// 绘制展开的下拉选项面板。
+pub fn paint_select_list<P: Canvas + ?Sized>(
+    p: &mut P,
+    layer: usize,
+    layout: &SelectListLayout,
+    options: &[SelectOption<'_>],
+    selected: Option<usize>,
+    highlighted: Option<usize>,
+) {
+    let pal = *p.palette();
+    let div = Div::new(6.0, pal.tile_border, pal.control).soft_shadow(6.0, hexa(0x000000, 0.14));
+    paint_div(p, layer, layout.panel, &div);
+    for (row_index, row) in layout.rows.iter().enumerate() {
+        let idx = layout.first + row_index;
+        let Some(option) = options.get(idx) else {
+            continue;
+        };
+        let is_selected = selected == Some(idx);
+        let is_highlighted = highlighted == Some(idx) && !option.disabled;
+        if is_highlighted {
+            p.rrect(layer, row.x, row.y, row.w, row.h, 4.0, pal.accent_soft);
+        }
+        let color = if option.disabled {
+            pal.faint
+        } else if is_highlighted {
+            pal.accent
+        } else {
+            pal.text
+        };
+        let label_clip = Some([row.x + 8.0, row.y, (row.w - 32.0).max(1.0), row.h]);
+        let label_r = Rect::new(row.x + 8.0, row.y, (row.w - 32.0).max(1.0), row.h);
+        let _ = paint_text(
+            p,
+            layer,
+            label_r,
+            &Text::new(option.label, 12.0, Weight::NORMAL, color)
+                .valign(TextVAlign::Middle)
+                .clip(label_clip),
+        );
+        if is_selected {
+            let check_r = Rect::new(row.x + row.w - 22.0, row.y, 16.0, row.h);
+            let _ = paint_text(
+                p,
+                layer,
+                check_r,
+                &Text::new("✓", 12.0, Weight::BOLD, pal.accent)
+                    .align(TextAlign::Center)
+                    .valign(TextVAlign::Middle),
+            );
+        }
+    }
+    // 选项超过可视行数时在右侧画一个细滚动条指示当前窗口位置。
+    if options.len() > layout.visible_rows && layout.visible_rows > 0 {
+        let track_h = (layout.panel.h - SELECT_LIST_PAD * 2.0).max(1.0);
+        let track_x = layout.panel.x + layout.panel.w - 6.0;
+        let track_y = layout.panel.y + SELECT_LIST_PAD;
+        p.rrect(layer, track_x, track_y, 3.0, track_h, 1.5, pal.hairline);
+        let thumb_h = (track_h * layout.visible_rows as f32 / options.len() as f32)
+            .max(16.0)
+            .min(track_h);
+        let max_scroll = options.len().saturating_sub(layout.visible_rows);
+        let ratio = if max_scroll == 0 {
+            0.0
+        } else {
+            layout.first as f32 / max_scroll as f32
+        };
+        let thumb_y = track_y + (track_h - thumb_h) * ratio;
+        p.rrect(layer, track_x, thumb_y, 3.0, thumb_h, 1.5, pal.muted);
+    }
 }
 
 /// 滑轨：先画底轨，再按比例叠强调色进度。
@@ -832,5 +1129,24 @@ mod tests {
         let bottom = Text::new("ab", 10.0, Weight::NORMAL, fg).valign(TextVAlign::Bottom);
         paint_text(&mut c, 0, box_rect, &bottom);
         assert!((c.drawn[0].2 - (20.0 + 40.0 - line_h)).abs() < 0.001);
+    }
+
+    #[test]
+    fn select_list_layout_flips_and_windows_options() {
+        let viewport = Rect::new(0.0, 0.0, 400.0, 200.0);
+        let anchor = Rect::new(20.0, 150.0, 120.0, 26.0);
+        let above = select_list_layout(anchor, 3, 0, viewport);
+        assert!(above.panel.y < anchor.y, "下方空间不足应向上展开");
+        assert_eq!(above.rows.len(), 3);
+        assert_eq!(above.first, 0);
+
+        let anchor = Rect::new(20.0, 20.0, 120.0, 26.0);
+        let viewport = Rect::new(0.0, 0.0, 400.0, 400.0);
+        let many = select_list_layout(anchor, 20, 100, viewport);
+        assert_eq!(many.visible_rows, SELECT_LIST_MAX_VISIBLE);
+        assert_eq!(many.rows.len(), SELECT_LIST_MAX_VISIBLE);
+        assert_eq!(many.first, 20 - SELECT_LIST_MAX_VISIBLE);
+        assert!(many.panel.y >= anchor.y + anchor.h);
+        assert!(many.panel.y + many.panel.h <= viewport.h);
     }
 }

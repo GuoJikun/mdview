@@ -206,10 +206,45 @@ impl WindowApp {
             return;
         }
         if let Some(kind) = self.state.dialog {
+            if self.state.open_select.is_some() {
+                match &ev.logical_key {
+                    Key::Named(NamedKey::Escape) => {
+                        self.state.close_select_menu();
+                        return;
+                    }
+                    Key::Named(NamedKey::ArrowDown) => {
+                        self.state.move_select_highlight(1);
+                        return;
+                    }
+                    Key::Named(NamedKey::ArrowUp) => {
+                        self.state.move_select_highlight(-1);
+                        return;
+                    }
+                    Key::Named(NamedKey::Home) => {
+                        self.state.select_edge(false);
+                        return;
+                    }
+                    Key::Named(NamedKey::End) => {
+                        self.state.select_edge(true);
+                        return;
+                    }
+                    Key::Named(NamedKey::Enter) | Key::Named(NamedKey::Space) => {
+                        self.state.choose_select(None);
+                        return;
+                    }
+                    Key::Named(NamedKey::Tab) => {
+                        self.state.close_select_menu();
+                    }
+                    _ => return,
+                }
+            }
             let ids = crate::accessibility::dialog_focus_ids(kind);
             let len = ids.len();
             match &ev.logical_key {
-                Key::Named(NamedKey::Escape) => self.state.dialog = None,
+                Key::Named(NamedKey::Escape) => {
+                    self.state.dialog = None;
+                    self.state.close_select_menu();
+                }
                 Key::Named(NamedKey::Tab) => {
                     self.state.dialog_focus = crate::accessibility::cycle_focus(
                         len,
@@ -235,7 +270,10 @@ impl WindowApp {
                     let idx = self.state.dialog_focus.min(len.saturating_sub(1));
                     if let Some(name) = ids.get(idx).copied() {
                         match name {
-                            "ok" => self.state.dialog = None,
+                            "ok" => {
+                                self.state.dialog = None;
+                                self.state.close_select_menu();
+                            }
                             "reset" => self.state.prefs = Prefs::default(),
                             other => self.dialog_button(other),
                         }

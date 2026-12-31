@@ -135,10 +135,23 @@ paint_input(p, LAYER_POPUP, rect, field);
 ### Select：下拉选择框
 
 ```rust
-use ui::paint_select;
+use ui::{Select, SelectOption, paint_select, paint_select_list, select_list_layout};
 
-paint_select(p, LAYER_MODAL, rect, "系统无衬线");
+let trigger = Select::new("系统无衬线", focused, &p.pal).open(open);
+paint_select(p, LAYER_MODAL, rect, &trigger);
+
+let options = [
+    SelectOption::new("sans", "系统无衬线"),
+    SelectOption::new("serif", "衬线（宋体类）"),
+];
+let layout = select_list_layout(rect, options.len(), 0, viewport);
+paint_select_list(p, LAYER_TOP, &layout, &options, Some(0), Some(0));
 ```
+
+- `Select`：收起状态外观，支持 placeholder、focused、open、disabled、颜色/圆角/字号配置
+- `SelectOption`：选项值、标签、禁用状态
+- `select_list_layout`：优先向下展开、空间不足向上翻转、按最大可见行数截取滚动窗口
+- `paint_select_list`：展开面板，复用 `Div` + `soft_shadow` 与 `Text`，包含高亮项、选中勾选标记和滚动条
 
 ### Checkbox：复选框
 

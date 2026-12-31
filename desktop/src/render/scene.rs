@@ -8,7 +8,9 @@ pub const LAYER_BASE: usize = 0;
 pub const LAYER_DECOR: usize = 1;
 pub const LAYER_POPUP: usize = 2;
 pub const LAYER_MODAL: usize = 3;
-pub const LAYER_COUNT: usize = 4;
+/// 压过模态弹窗的顶层浮层（例如设置弹窗内展开的下拉选项列表）。
+pub const LAYER_TOP: usize = 4;
+pub const LAYER_COUNT: usize = 5;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]

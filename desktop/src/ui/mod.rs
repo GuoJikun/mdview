@@ -1,11 +1,13 @@
-use crate::render::{LAYER_BASE, LAYER_DECOR, LAYER_MODAL, LAYER_POPUP, Scene, TextDraw};
+use crate::render::{
+    LAYER_BASE, LAYER_DECOR, LAYER_MODAL, LAYER_POPUP, LAYER_TOP, Scene, TextDraw,
+};
 use crate::theme::{Palette, Rgba, from_gc, gc, hex, hexa, white};
 use glyphon::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Weight, Wrap};
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::doc::{self, FontKind, map_disp_range_to_src};
+use crate::doc::{self, map_disp_range_to_src};
 use crate::edit;
 use crate::geometry::*;
 use crate::menu::*;
@@ -91,6 +93,8 @@ pub(crate) struct UiHits {
     pub(crate) submenu_rows: Vec<MenuRowHit>,
     pub(crate) dialog: DialogHits,
     pub(crate) dialog_buttons: Vec<(String, Rect)>,
+    pub(crate) select_panel: Rect,
+    pub(crate) select_rows: Vec<(usize, Rect)>,
     pub(crate) find_menu_item: Rect,
     pub(crate) confirm_buttons: Vec<(String, Rect)>,
     pub(crate) table_buttons: Vec<(String, Rect)>,

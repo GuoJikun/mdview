@@ -8,7 +8,8 @@
 
 ### 自绘桌面端（desktop）
 
-- 新增公共 `Text` 文本组件（`crates/ui`）：支持内容、字号、字重、颜色、字体族、水平对齐（左 / 中 / 右）、垂直对齐（顶 / 中 / 底）与裁剪区，`paint_text` 在给定矩形内排版并返回宽度；关于、设置、快捷键、确认弹窗及弹窗标题改用 `Text` 绘制，并补充组件对齐单元测试
+- 完善公共 `Select` 下拉选择组件：新增 `SelectOption`、`Select` 触发框、`select_list_layout` 与 `paint_select_list` 展开面板（优先向下/空间不足向上翻转、最大可见行数滚动窗口、选中勾选、高亮/禁用样式、细滚动条、柔和投影与 `Text` 文本），并新增 `LAYER_TOP` 顶层浮层；设置弹窗的“正文字体”“启动视图”由点击循环切换改为真正下拉选择，支持鼠标悬停/点击、上下键/Home/End/Enter/Esc、滚轮与 AccessKit ComboBox 语义；补组件布局与状态单元测试
+- 新增公共 `Text` 文本组件：支持内容、字号、字重、颜色、字体族、水平对齐（左 / 中 / 右）、垂直对齐（顶 / 中 / 底）与裁剪区，`paint_text` 在给定矩形内排版并返回宽度；关于、设置、快捷键、确认弹窗及弹窗标题改用 `Text` 绘制，并补充组件对齐单元测试
 - 修复菜单和浮层上的鼠标光标状态：打开主菜单 / 子菜单 / 右键菜单 / 弹窗 / 确认框 / 查找栏下拉菜单时统一使用默认箭头光标，不再因位于正文区域而保持文本光标；查找栏内仅查找与替换输入框显示文本光标，按钮区域恢复默认光标；重绘后同步刷新光标状态
 - 修复中英文混排文字“错位”：`cosmic-text` 默认字体族写死为 Open Sans / Noto Sans Mono / DejaVu Serif，Windows 未安装时会逐字形回退，600 字重中文会在等线、Yu Gothic UI 等字体间混用，拉丁字母落到 Segoe UI，基线字宽不一致；新增平台字体初始化，按系统已安装字体显式绑定 SansSerif / Monospace / Serif（Windows 优先 Microsoft YaHei UI / Cascadia Code / SimSun），同一段文字统一使用同一字体族
 - 弹窗界面尽量复用抽离后的公共组件：弹窗卡片绘制抽成 `paint_card`（`Div` + `paint_div`），关于弹窗用 `Row` / `Column` 组织图标块、应用名版本与说明文案；确认弹窗用 `Column` 排标题正文、`Row` 排按钮；设置弹窗用 `Row` 组织加减按钮 / 滑块 / 说明与底部操作栏；快捷键弹窗用 `Row` 排键帽与说明；弹窗外壳继续统一使用 `Dialog` / `Button` / `Select` / `Range` / `Checkbox` / `Kbd` 等公共组件
