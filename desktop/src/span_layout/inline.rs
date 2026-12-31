@@ -19,7 +19,6 @@ pub(crate) struct MathPlaceholder {
     pub(crate) width: f32,
     pub(crate) line_height: f32,
     pub(crate) image: MathImage,
-    pub(crate) center: bool,
 }
 
 /// 构建行内片段时渲染公式所需的上下文。
@@ -44,6 +43,8 @@ pub(crate) struct InlineOut {
     pub(crate) segs: Vec<ISeg>,
     pub(crate) paints: Vec<(Range<usize>, TokenPaint)>,
     pub(crate) placeholders: Vec<MathPlaceholder>,
+    /// 整块仅含单条块级公式时，文本行本身也居中，保证占位 glyph 与公式图片坐标一致
+    pub(crate) center_display: bool,
 }
 
 impl InlineOut {
@@ -54,6 +55,7 @@ impl InlineOut {
             segs: Vec::new(),
             paints: Vec::new(),
             placeholders: Vec::new(),
+            center_display: false,
         }
     }
 
@@ -114,6 +116,9 @@ impl InlineOut {
             color: None,
         });
         let line_height = cfg.line_height.max(image.height + 4.0);
+        if center {
+            self.center_display = true;
+        }
         self.placeholders.push(MathPlaceholder {
             disp_start: dstart,
             disp_end: dend,
@@ -122,7 +127,6 @@ impl InlineOut {
             width: image.width,
             line_height,
             image,
-            center,
         });
     }
 

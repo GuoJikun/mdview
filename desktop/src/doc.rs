@@ -589,7 +589,7 @@ pub struct DocLayout {
 }
 
 impl DocLayout {
-    pub fn caret_rect(&self, src: usize) -> Option<[f32; 4]> {
+    pub fn caret_rect(&self, text: &str, src: usize) -> Option<[f32; 4]> {
         // 图片块是原子，没有文本项：光标由聚焦描边表达，不画文本 caret
         if self
             .images
@@ -635,7 +635,7 @@ impl DocLayout {
                 if best.as_ref().is_some_and(|(d, _)| *d <= dist) {
                     continue;
                 }
-                if let Some((disp, atom_frac)) = map_src_to_anchor(&t.map, src) {
+                if let Some((disp, atom_frac)) = map_src_to_anchor(&t.map, text, src) {
                     if let Some(rect) = caret_in_buffer_anchor(buf, t, disp, atom_frac) {
                         best = Some((dist, rect));
                     }
@@ -682,12 +682,12 @@ impl DocLayout {
 
 /// 源码 byte → 显示 byte（反向映射；落在隐藏标记/间隙里时吸附到相邻片段边界）。
 pub fn map_src_to_disp(map: &[MapSeg], src: usize) -> Option<usize> {
-    map_src_to_anchor(map, src).map(|(disp, _)| disp)
+    map_src_to_anchor(map, "", src).map(|(disp, _)| disp)
 }
 
 /// 源码 byte → 显示锚点：普通片段返回显示 byte；公式原子返回占位 glyph 起点与
 /// 源码内比例，使光标能落在公式中间任意字符位置。
-pub fn map_src_to_anchor(map: &[MapSeg], src: usize) -> Option<(usize, Option<f32>)> {
+pub fn map_src_to_anchor(map: &[MapSeg], text: &str, src: usize) -> Option<(usize, Option<f32>)> {
     if map.is_empty() {
         return None;
     }
@@ -696,11 +696,7 @@ pub fn map_src_to_anchor(map: &[MapSeg], src: usize) -> Option<(usize, Option<f3
             let slen = m.src_end - m.src_start;
             let dlen = m.disp_end - m.disp_start;
             if m.atom {
-                let frac = if slen == 0 {
-                    0.0
-                } else {
-                    ((src - m.src_start) as f32 / slen as f32).clamp(0.0, 1.0)
-                };
+                let frac = atom_src_fraction(text, m, src);
                 return Some((m.disp_start, Some(frac)));
             }
             if slen == 0 {
@@ -730,6 +726,142 @@ pub fn map_src_to_anchor(map: &[MapSeg], src: usize) -> Option<(usize, Option<f3
     prev_end
         .map(|d| (d, None))
         .or_else(|| map.last().map(|m| (m.disp_end, None)))
+}
+
+/// 公式源码里各类字符对视觉宽度的近似权重：排版命令名、括号、上下标标记本身不占宽，
+/// 真正可见的符号占主要宽度，让光标尽量贴近排版后字形而不是按源码字节均匀分布。
+fn structural_command_weight(name: &str) -> f32 {
+    match name {
+        "frac" | "dfrac" | "tfrac" | "cfrac" | "sqrt" | "left" | "right" | "middle" | "big"
+        | "Big" | "bigg" | "Bigg" | "begin" | "end" | "text" | "mathrm" | "mathbf" | "mathit"
+        | "operatorname" | "substack" | "overset" | "underset" | "stackrel" | "color" | "boxed"
+        | "overline" | "underline" | "hat" | "bar" | "vec" | "dot" | "ddot" | "tilde"
+        | "widehat" | "widetilde" | "limits" | "nolimits" | "displaystyle" | "textstyle"
+        | "scriptstyle" | "scriptscriptstyle" => 0.0,
+        _ => 0.9,
+    }
+}
+
+fn atom_bounds(s: &str) -> Vec<(usize, f32)> {
+    let mut bounds = vec![(0usize, 0.0f32)];
+    let mut cum = 0.0f32;
+    let mut i = 0usize;
+    while i < s.len() {
+        let ch = s[i..].chars().next().unwrap();
+        let ch_end = i + ch.len_utf8();
+        if ch == '\\' {
+            if ch_end < s.len() {
+                let nxt = s[ch_end..].chars().next().unwrap();
+                if nxt.is_ascii_alphabetic() || nxt == '@' {
+                    let mut j = ch_end;
+                    while j < s.len() {
+                        let cj = s[j..].chars().next().unwrap();
+                        if cj.is_ascii_alphabetic() || cj == '@' {
+                            j += cj.len_utf8();
+                        } else {
+                            break;
+                        }
+                    }
+                    let w = structural_command_weight(&s[ch_end..j]);
+                    bounds.push((ch_end, cum));
+                    let mut k = ch_end;
+                    while k < j {
+                        let ck = s[k..].chars().next().unwrap();
+                        k += ck.len_utf8();
+                        if k < j {
+                            bounds.push((k, cum));
+                        } else {
+                            cum += w;
+                            bounds.push((k, cum));
+                        }
+                    }
+                    i = j;
+                    continue;
+                }
+                let j = ch_end + nxt.len_utf8();
+                let w = match nxt {
+                    '\\' | ' ' | ',' | ';' | ':' | '!' | '>' => 0.0,
+                    _ => 0.7,
+                };
+                bounds.push((ch_end, cum));
+                cum += w;
+                bounds.push((j, cum));
+                i = j;
+                continue;
+            }
+            bounds.push((ch_end, cum));
+            i = ch_end;
+            continue;
+        }
+        let w = match ch {
+            '{' | '}' | '^' | '_' => 0.0,
+            '&' => 0.1,
+            c if c.is_whitespace() => 0.0,
+            c if c.is_ascii_alphanumeric() => 1.0,
+            '+' | '-' | '=' | '<' | '>' => 0.9,
+            _ => 0.5,
+        };
+        cum += w;
+        bounds.push((ch_end, cum));
+        i = ch_end;
+    }
+    if cum <= 0.0 {
+        // 公式全是不可见命令时退化为按字符均匀分布，至少保证可点击定位。
+        bounds.clear();
+        bounds.push((0, 0.0));
+        let n = s.chars().count().max(1) as f32;
+        for (idx, (off, ch)) in s.char_indices().enumerate() {
+            bounds.push((off + ch.len_utf8(), (idx + 1) as f32 / n));
+        }
+    }
+    bounds
+}
+
+/// 公式源码 byte 在公式图片宽度上的比例（0..1）。
+pub fn atom_src_fraction(text: &str, m: &MapSeg, src: usize) -> f32 {
+    let Some(slice) = text.get(m.src_start..m.src_end) else {
+        let slen = m.src_end.saturating_sub(m.src_start);
+        return if slen == 0 {
+            0.0
+        } else {
+            (src.saturating_sub(m.src_start) as f32 / slen as f32).clamp(0.0, 1.0)
+        };
+    };
+    let bounds = atom_bounds(slice);
+    let total = bounds.last().map_or(0.0, |b| b.1);
+    if total <= 0.0 {
+        return 0.0;
+    }
+    let mut off = src.saturating_sub(m.src_start).min(slice.len());
+    while off > 0 && !slice.is_char_boundary(off) {
+        off -= 1;
+    }
+    let idx = bounds.iter().rposition(|(b, _)| *b <= off).unwrap_or(0);
+    (bounds[idx].1 / total).clamp(0.0, 1.0)
+}
+
+/// 公式图片宽度比例 → 最近的公式源码字符边界。
+pub fn atom_src_at_fraction(text: &str, m: &MapSeg, frac: f32) -> usize {
+    let Some(slice) = text.get(m.src_start..m.src_end) else {
+        let slen = m.src_end.saturating_sub(m.src_start);
+        return m.src_start + (frac.clamp(0.0, 1.0) * slen as f32).round() as usize;
+    };
+    let bounds = atom_bounds(slice);
+    let total = bounds.last().map_or(0.0, |b| b.1);
+    if total <= 0.0 {
+        return m.src_start;
+    }
+    let target = frac.clamp(0.0, 1.0) * total;
+    let mut best = bounds[0];
+    let mut best_d = (best.1 - target).abs();
+    for &(off, cum) in bounds.iter().skip(1) {
+        let d = (cum - target).abs();
+        if d + f32::EPSILON < best_d {
+            best = (off, cum);
+            best_d = d;
+        }
+    }
+    m.src_start + best.0.min(slice.len())
 }
 
 /// cosmic-text 的一个 LayoutRun 是一条**视觉行**（软换行后的那一段），
@@ -803,6 +935,7 @@ pub fn caret_in_buffer_anchor(
 /// 普通字形按中点吸附到字符边界；公式占位 glyph 按横向比例插值到公式源码内部，
 /// 因此点击公式中间可把光标放到对应源码字符之间。
 pub fn hit_buffer_src(
+    text: &str,
     map: &[MapSeg],
     buf: &Buffer,
     t: &LaidText,
@@ -835,9 +968,7 @@ pub fn hit_buffer_src(
                         } else {
                             0.0
                         };
-                        let slen = m.src_end.saturating_sub(m.src_start);
-                        let add = (frac * slen as f32).round() as usize;
-                        return Some(m.src_start + add.min(slen));
+                        return Some(atom_src_at_fraction(text, m, frac));
                     }
                     if g.w > 0.0 && local_x > x0 + g.w * 0.5 {
                         return map_disp_to_src(map, ge);

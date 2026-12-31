@@ -495,11 +495,7 @@ pub(crate) fn collect_math_placements(
             continue;
         };
         let w = ph.image.width;
-        let x = if ph.center {
-            t.x + ((t.width - w) * 0.5).max(0.0)
-        } else {
-            gx + ((gw - w) * 0.5).max(0.0)
-        };
+        let x = gx + ((gw - w) * 0.5).max(0.0);
         let y = baseline - ph.image.ascent;
         out.push(PlacedMath {
             path: ph.image.path.clone(),

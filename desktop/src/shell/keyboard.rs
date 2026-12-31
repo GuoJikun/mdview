@@ -544,7 +544,7 @@ impl WindowApp {
             .state
             .layout
             .as_ref()
-            .and_then(|l| l.caret_rect(doc.focus))
+            .and_then(|l| l.caret_rect(&doc.text, doc.focus))
         else {
             return;
         };

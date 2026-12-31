@@ -99,7 +99,11 @@ pub(crate) fn run_selftest() -> Result<(), String> {
     if s.doc().focus != hit {
         return Err(format!("click snap failed: hit={hit} focus={}", s.doc().focus).into());
     }
-    if s.layout.as_ref().and_then(|l| l.caret_rect(hit)).is_none() {
+    if s.layout
+        .as_ref()
+        .and_then(|l| l.caret_rect(&s.doc().text, hit))
+        .is_none()
+    {
         return Err("caret rect missing".into());
     }
     // 3) 编辑 / 撤销

@@ -130,7 +130,7 @@ pub(crate) fn hit_doc(state: &State, p: (f32, f32)) -> Option<usize> {
     let buf = lay.buffers.get(t.buf)?;
     let local_x = p.0 - (g.doc_x + t.x);
     let local_y = p.1 - (origin_y + t.y);
-    let src = hit_buffer_src(&t.map, buf, t, local_x, local_y).unwrap_or(block.start);
+    let src = hit_buffer_src(&doc.text, &t.map, buf, t, local_x, local_y).unwrap_or(block.start);
     Some(clamp_char_boundary(&doc.text, src.min(doc.text.len())))
 }
 
@@ -168,7 +168,7 @@ pub(crate) fn ensure_caret_visible(state: &mut State) {
     let Some(cr) = state
         .layout
         .as_ref()
-        .and_then(|l| l.caret_rect(state.doc().focus))
+        .and_then(|l| l.caret_rect(&state.doc().text, state.doc().focus))
     else {
         return;
     };
@@ -456,7 +456,7 @@ mod tests {
         let mut xs = Vec::new();
         for b in m.src_start..=m.src_end {
             if text.is_char_boundary(b) {
-                let cr = lay.caret_rect(b).expect("公式内源码位置应有光标");
+                let cr = lay.caret_rect(text, b).expect("公式内源码位置应有光标");
                 xs.push(cr[0]);
             }
         }
@@ -469,6 +469,65 @@ mod tests {
             "公式首尾光标应对齐公式图片边界: xs={xs:?}, m=({}, {})",
             m.x,
             m.x + m.w
+        );
+    }
+
+    #[test]
+    fn display_math_is_centered_and_clickable_with_aligned_caret() {
+        let mut gpu = crate::render::create_headless_gpu();
+        let mut st = State::new();
+        st.window_size = (900.0, 600.0);
+        st.scale = 1.0;
+        st.docs[0] = Doc::from_text(
+            1,
+            None,
+            "$$\n\\frac{a}{b}\n$$\n\n尾".into(),
+            TextEncoding::Utf8,
+        );
+        st.ensure_layout(&mut gpu.font_system);
+        let g = st.geom();
+        let lay = st.layout.as_ref().unwrap();
+        assert_eq!(lay.maths.len(), 1);
+        let m = lay.maths[0].clone();
+        let t = &lay.texts[0];
+        let expect_x = t.x + (t.width - m.w).max(0.0) * 0.5;
+        assert!(
+            (m.x - expect_x).abs() < 2.0,
+            "块级公式应居中: m.x={} expect={} width={}",
+            m.x,
+            expect_x,
+            t.width
+        );
+
+        let p = (g.doc_x + m.x + m.w * 0.5, g.doc_top + m.y + m.h * 0.5);
+        let hit = hit_doc(&st, p).expect("块级公式中间应能命中");
+        assert!(
+            hit > m.src_start && hit < m.src_end,
+            "块级公式中间点击应落在源码内部: {hit} not in {}..{}",
+            m.src_start,
+            m.src_end
+        );
+
+        let text = &st.docs[0].text;
+        let mut xs = Vec::new();
+        for b in m.src_start..=m.src_end {
+            if text.is_char_boundary(b) {
+                let cr = lay.caret_rect(text, b).expect("块级公式源码位置应有光标");
+                xs.push(cr[0]);
+            }
+        }
+        assert!(
+            (xs[0] - m.x).abs() < 2.0 && (xs[xs.len() - 1] - (m.x + m.w)).abs() < 2.0,
+            "块级公式首尾光标应对齐居中后的图片边界: xs={xs:?}, m=({}, {})",
+            m.x,
+            m.x + m.w
+        );
+        let mut distinct = xs.clone();
+        distinct.sort_by(|a, b| a.total_cmp(b));
+        distinct.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+        assert!(
+            distinct.len() >= 3,
+            "块级公式内应有多个独立光标位置: {xs:?}"
         );
     }
 }

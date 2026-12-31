@@ -521,7 +521,7 @@ impl WindowApp {
             .state
             .layout
             .as_ref()
-            .and_then(|l| l.caret_rect(self.state.doc().focus))
+            .and_then(|l| l.caret_rect(&self.state.doc().text, self.state.doc().focus))
             .map(|cr| {
                 (
                     g.doc_x + cr[0],

@@ -306,20 +306,11 @@ pub(super) fn paint_document(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mu
                                         }
                                         for (a, b, c) in highlights {
                                             let (rx, rw) = if let Some(m) = atom {
-                                                let slen = m.src_end.saturating_sub(m.src_start);
-                                                if slen == 0 {
-                                                    (gph.x, gph.w.max(1.0))
-                                                } else {
-                                                    let f0 = ((a.saturating_sub(m.src_start))
-                                                        as f32
-                                                        / slen as f32)
-                                                        .clamp(0.0, 1.0);
-                                                    let f1 = ((b.saturating_sub(m.src_start))
-                                                        as f32
-                                                        / slen as f32)
-                                                        .clamp(0.0, 1.0);
-                                                    (gph.x + gph.w * f0, gph.w * (f1 - f0))
-                                                }
+                                                let f0 =
+                                                    crate::doc::atom_src_fraction(&doc.text, m, a);
+                                                let f1 =
+                                                    crate::doc::atom_src_fraction(&doc.text, m, b);
+                                                (gph.x + gph.w * f0, gph.w * (f1 - f0))
                                             } else {
                                                 (gph.x, gph.w.max(1.0))
                                             };
@@ -377,7 +368,7 @@ pub(super) fn paint_document(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mu
 
         // 光标
         if s.mode != Mode::Reading && s.focus_field == FocusField::Doc {
-            if let Some(cr) = lay.caret_rect(doc.focus) {
+            if let Some(cr) = lay.caret_rect(&doc.text, doc.focus) {
                 let rect = [g.doc_x + cr[0] - 1.0, origin_y + cr[1], cr[2], cr[3]];
                 if let Some(clipped) = intersect_rect(rect, doc_clip) {
                     p.rrect(
@@ -394,7 +385,7 @@ pub(super) fn paint_document(p: &mut Painter<'_>, s: &State, g: &Geom, hits: &mu
         }
         // IME 预编辑串
         if s.mode != Mode::Reading && !s.preedit.is_empty() {
-            if let Some(cr) = lay.caret_rect(doc.focus) {
+            if let Some(cr) = lay.caret_rect(&doc.text, doc.focus) {
                 let x = g.doc_x + cr[0];
                 let y = origin_y + cr[1];
                 let size = s.prefs.font_size;

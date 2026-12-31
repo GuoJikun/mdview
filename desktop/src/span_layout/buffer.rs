@@ -145,8 +145,9 @@ pub(crate) fn make_buffer(
             }
             owned.push((inline.text[a..b].to_string(), attrs));
         }
+        let align = inline.center_display.then_some(cosmic_text::Align::Center);
         let iter = owned.iter().map(|(s, a)| (s.as_str(), a.clone()));
-        buf.set_rich_text(iter, &default_attrs, Shaping::Advanced, None);
+        buf.set_rich_text(iter, &default_attrs, Shaping::Advanced, align);
     }
     buf.set_wrap(Wrap::WordOrGlyph);
     buf.set_size(Some(width.max(24.0)), None);
